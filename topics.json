@@ -1847,47 +1847,55 @@
     {
       "id": "trees",
       "title": "Tree traversal",
-      "subtitle": "Choose an order that matches the information you need.",
-      "summary": "Depth-first traversal explores a branch; breadth-first traversal processes one depth at a time.",
+      "subtitle": "Follow child links in the order the question needs.",
+      "summary": "Breadth-first search finishes a row before going deeper. Depth-first search finishes one branch before moving to the next.",
       "principles": [
-        "Preorder visits a node before its children.",
-        "Inorder on a BST visits values in sorted order.",
-        "A queue naturally implements level-order traversal."
+        "Use a queue for level order. Add only real children and record the queue size before each level.",
+        "Use depth-first search when you can combine answers from child subtrees or pass a constraint down a branch.",
+        "In a binary search tree, each value must obey the bounds set by all of its ancestors."
       ],
       "conceptFrames": {
         "items": [
-          3,
-          9,
-          20,
-          15,
-          7
+          8,
+          4,
+          12,
+          6
         ],
         "frames": [
           {
             "active": [
               0
             ],
-            "caption": "Observe the current state: 3.",
-            "state": 3
+            "state": "8 → (4, 12). 4 → (None, 6). Stack: [8]",
+            "caption": "Start with root 8. The rightmost entry in the stack will be taken next."
           },
           {
             "active": [
-              0,
+              0
+            ],
+            "state": "Visited: [8]. Stack: [12, 4]",
+            "caption": "Visit 8. Add its right child 12, then its left child 4 so the left branch comes next."
+          },
+          {
+            "active": [
               1
             ],
-            "caption": "Apply the pattern and update the stored state: 9.",
-            "state": 9
+            "state": "Visited: [8, 4]. Stack: [12, 6]",
+            "caption": "Visit 4 and add its only child, 6. Node 12 stays on the stack while you finish this branch."
           },
           {
             "active": [
-              0,
-              1,
-              2,
-              3,
-              4
+              3
             ],
-            "caption": "The invariant leads to the result: 7.",
-            "state": 7
+            "state": "Visited: [8, 4, 6]. Stack: [12]",
+            "caption": "Visit 6. It has no children, so the next item is the waiting right branch."
+          },
+          {
+            "active": [
+              2
+            ],
+            "state": "Preorder: [8, 4, 6, 12]. Stack: []",
+            "caption": "Visit 12. Compare with level order, which gives [8, 4, 12, 6]."
           }
         ]
       },
@@ -1898,7 +1906,7 @@
           "number": 102,
           "url": "https://leetcode.com/problems/binary-tree-level-order-traversal/",
           "prompt": "Return node values one level at a time.",
-          "why": "Capture the queue size before processing a level, then enqueue its children.",
+          "why": "At the start of each level, the queue contains exactly the real nodes in that row. Count them before adding any children.",
           "visual": {
             "items": [
               3,
@@ -1912,24 +1920,58 @@
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Binary Tree Level Order Traversal.",
-                "state": 3
+                "state": "Queue: [3]. Output: []",
+                "caption": "Start with the one real node at the root. The first row has one node."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "Queue: [9, 20]. Output: [[3]]",
+                "caption": "Visit 3, add its children, and close the first row. The next row has two nodes."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "Capture the queue size before processing a level, then enqueue its children.",
-                "state": 9
+                "state": "Queue: [20]. Current row: [9]",
+                "caption": "Visit 9. Both children are missing, so add nothing to the queue."
               },
               {
                 "active": [
                   2
                 ],
-                "caption": "Apply the same invariant to complete Binary Tree Level Order Traversal.",
-                "state": 7
+                "state": "Queue: [15, 7]. Output: [[3], [9, 20]]",
+                "caption": "Visit 20, add 15 and 7, and close the second row."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "Queue: [7]. Current row: [15]",
+                "caption": "The third row starts with two nodes. Visit 15 first. It has no children."
+              },
+              {
+                "active": [
+                  4
+                ],
+                "state": "Queue: []. Output: [[3], [9, 20], [15, 7]]",
+                "caption": "Visit 7. The third row is complete and there are no more nodes to process."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "[3, 9, 20, null, null, 15, 7]. Root 3 has children 9 and 20. Node 20 has children 15 and 7. Node 9 has none.",
+            "output": "[[3], [9, 20], [15, 7]].",
+            "steps": [
+              "If the root is missing, return an empty list. Otherwise, put 3 in the queue.",
+              "The queue size is 1. Remove 3, record [3], and add its children 9 and 20.",
+              "The queue size is 2. Remove 9 and 20. Add no nodes for 9, then add 15 and 7 for 20. Record [9, 20].",
+              "The queue size is 2 again. Remove 15 and 7 and record [15, 7]. Both are leaves, so the queue is now empty."
+            ],
+            "whyItWorks": "Real children go behind the rest of their parents’ row. Processing exactly the number of nodes counted at the start of the row keeps the children for the next round.",
+            "cost": "O(n) time for n nodes. The queue uses O(w) extra space, where w is the number of nodes in the widest row. The returned rows hold n values.",
+            "pitfall": "The null entries describe missing links. Do not enqueue or add them to the output. Capture the queue size before the inner loop, since it changes as children arrive."
           }
         },
         {
@@ -1937,39 +1979,73 @@
           "difficulty": "Easy",
           "number": 104,
           "url": "https://leetcode.com/problems/maximum-depth-of-binary-tree/",
-          "prompt": "Find the longest root-to-leaf path.",
-          "why": "Depth is one plus the larger child depth, with an empty tree at depth zero.",
+          "prompt": "Count the nodes on a longest path from the root to a leaf.",
+          "why": "An empty subtree has depth zero. At a real node, add one to the larger of the two child depths.",
           "visual": {
             "items": [
+              1,
+              2,
               3,
-              9,
-              20,
-              15,
-              7
+              4,
+              5
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Maximum Depth of Binary Tree.",
-                "state": 3
+                "state": "1 → (2, 3). Left branch: 2 → 4 → 5",
+                "caption": "DFS goes down to the leaves. Each call will return a depth to its parent."
+              },
+              {
+                "active": [
+                  4
+                ],
+                "state": "depth(5) = 1 + max(0, 0) = 1",
+                "caption": "Both links are empty. Counting node 5 gives depth 1."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "depth(4) = 1 + max(1, 0) = 2",
+                "caption": "Node 5 returned 1. Count node 4 too."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "Depth is one plus the larger child depth, with an empty tree at depth zero.",
-                "state": 9
+                "state": "depth(2) = 1 + max(2, 0) = 3",
+                "caption": "Node 4 returned 2. The longest path down from 2 now has three nodes."
               },
               {
                 "active": [
                   2
                 ],
-                "caption": "Apply the same invariant to complete Maximum Depth of Binary Tree.",
-                "state": 7
+                "state": "depth(3) = 1 + max(0, 0) = 1",
+                "caption": "Now finish the right branch. Node 3 is also a leaf."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "depth(1) = 1 + max(3, 1) = 4",
+                "caption": "At the root, choose the longer child result and count the root."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Root 1 has children 2 and 3. Node 2 has left child 4, and node 4 has left child 5. All other child links are empty.",
+            "output": "4, for the path 1 → 2 → 4 → 5.",
+            "steps": [
+              "Define depth(None) = 0. If a node has two empty links, it returns 1.",
+              "Follow the left branch to 5. It is a leaf and returns 1.",
+              "Back at 4, add one to max(1, 0) to get 2. Back at 2, add one to max(2, 0) to get 3.",
+              "The right branch is the leaf 3, so it returns 1. The root returns 1 + max(3, 1) = 4."
+            ],
+            "whyItWorks": "A path starting at a real node counts that node once, then continues into one child subtree. Only the longer option can give the maximum.",
+            "cost": "O(n) time. Recursive DFS keeps O(h) calls on the stack for a tree of depth h. A very deep Python tree can exceed the recursion limit, so an explicit stack of nodes and depths is another option.",
+            "pitfall": "Count nodes for this question. A single root has depth 1. Add the larger child depth only, since a root-to-leaf path cannot branch."
           }
         },
         {
@@ -1978,41 +2054,98 @@
           "number": 98,
           "url": "https://leetcode.com/problems/validate-binary-search-tree/",
           "prompt": "Check whether every node obeys BST ordering.",
-          "why": "Pass a valid lower and upper bound down each branch.",
+          "why": "Every ancestor restricts the allowed range. A left edge lowers the upper bound, and a right edge raises the lower bound.",
           "visual": {
             "items": [
+              5,
               3,
-              9,
-              20,
-              15,
-              7
+              7,
+              4,
+              8
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Validate Binary Search Tree.",
-                "state": 3
+                "state": "5 → (3, 7). 7 → (4, 8). Root range: unbounded",
+                "caption": "Root 5 passes. Its left side must be below 5 and its right side must be above 5."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "Pass a valid lower and upper bound down each branch.",
-                "state": 9
+                "state": "3 < 5. Pass",
+                "caption": "Node 3 is inside the left subtree’s range and has no children."
               },
               {
                 "active": [
                   2
                 ],
-                "caption": "Apply the same invariant to complete Validate Binary Search Tree.",
-                "state": 7
+                "state": "7 > 5. Pass. Left child range: 5 < value < 7",
+                "caption": "Going left from 7 adds the upper bound. The restriction from root 5 still applies."
+              },
+              {
+                "active": [
+                  0,
+                  2,
+                  3
+                ],
+                "state": "4 < 7, but 4 is not greater than 5. Result: false",
+                "caption": "Node 4 satisfies its parent’s bound and fails its ancestor’s bound. Stop at the first violation."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Root 5 has children 3 and 7. Node 7 has children 4 and 8.",
+            "output": "False. Node 4 is smaller than 5 even though it is in 5’s right subtree.",
+            "steps": [
+              "Start the root with no lower or upper bound. Value 5 is allowed.",
+              "Check node 3 against the upper bound 5. Its empty children pass.",
+              "Check node 7 against the lower bound 5. It passes and gives its left subtree an upper bound of 7.",
+              "Check node 4 against both bounds. It must be greater than 5 and less than 7. It fails, so return False."
+            ],
+            "whyItWorks": "Each check uses the intersection of all the constraints met on the path from the root. A node that lies inside that range satisfies every ancestor’s rule.",
+            "cost": "O(n) time in the worst case and O(h) extra space for the DFS stack, where h is the maximum depth.",
+            "pitfall": "Checking 4 against its parent 7 alone would pass. Keep the lower bound inherited from 5, and use strict inequalities so duplicates fail."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Imagine a family tree with one starting node. Each node in a binary tree has a left link and a right link, either of which can be empty. Trees invite two ways to explore. You can read one row at a time, or follow one branch until it ends and then come back.",
+        "terms": [
+          {
+            "term": "Root and leaf",
+            "definition": "The root is where you start. A leaf is a node with no children."
+          },
+          {
+            "term": "Subtree",
+            "definition": "A node together with everything reachable by following its child links."
+          },
+          {
+            "term": "Queue and breadth-first search (BFS)",
+            "definition": "A queue takes the item that has waited longest. Use it to process one level before its children."
+          },
+          {
+            "term": "Stack and depth-first search (DFS)",
+            "definition": "A stack takes the most recently added item. DFS uses a stack or recursive calls to explore one branch at a time."
+          },
+          {
+            "term": "Binary search tree (BST)",
+            "definition": "A binary tree with a rule for every node. All values in its left subtree are smaller, and all in its right subtree are larger."
+          }
+        ],
+        "steps": [
+          "Start by drawing the child links. Leave missing children as empty links. The LeetCode editor gives you a root node with left and right references.",
+          "Ask what the result depends on. Rows suggest BFS. Paths, answers from children, and constraints passed to children suggest DFS.",
+          "For preorder DFS, visit the current node before its children. The animation adds the right child before the left child so the left child comes off the stack first.",
+          "For level order, put the root in a queue and append children to the end as you visit their parents. To group the result, count how many nodes are already waiting at the start of each level."
+        ],
+        "check": {
+          "question": "Root 8 has children 4 and 12. Node 4 has a right child 6. Which node follows 4 in preorder DFS? Which follows 4 in level order?",
+          "answer": "Preorder gives 8, 4, 6, 12 because it finishes the left branch first. Level order gives 8, 4, 12, 6 because it finishes the second row before the third."
+        }
+      }
     },
     {
       "id": "graphs",
@@ -5839,5 +5972,5 @@
       }
     }
   ],
-  "featuredTopicId": "linked-lists"
+  "featuredTopicId": "trees"
 }

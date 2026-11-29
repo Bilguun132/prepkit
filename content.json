@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-11-28T08:01:45+08:00",
+  "lastUpdated": "2026-11-29T08:07:28+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -4086,6 +4086,158 @@
         ],
         "verify": "Replay a match with a late correction and duplicate deliveries while dropping browser and gateway connections. Check that viewers recover without stale scores overwriting newer ones, and measure p95 display lag at peak fan-out."
       }
+    },
+    "ml-feature-store": {
+      "intro": "Keep versioned feature rows in a durable historical store and project the latest eligible values to a regional key-value store. Use both the feature’s event time and when the pipeline learned it to build training rows.",
+      "sections": [
+        {
+          "title": "Scope and guarantees",
+          "body": "Serve feature vectors for a specific tenant, entity and feature definition version. Build offline training datasets from entity IDs and prediction timestamps. A revision is accepted when it commits to the historical store, after which it should be materialized online within 60 seconds at normal load. Track time from source arrival to acceptance separately. Online requests use per-feature max age and return explicit missing or stale states. Historical retrieval reproduces what was known to the pipeline at the cutoff. For exact parity with what a particular prediction received, log the feature revision IDs, missing flags and model version for that prediction."
+        },
+        {
+          "title": "Records and publication",
+          "body": "A definition identifies the feature group, schema, transformation version, default policy and validity window. A feature row has entity ID, the pinned definition version, event time, known-at time, revision and values. Event time represents when the feature applies, such as the end of an aggregation window. Assign known-at from the committed publication record in a trusted clock domain. Link each row revision to that record and preserve the original time across retries and backfills. Append corrections as separate revisions instead of rewriting older rows. Retain snapshots and files within the reproducibility window, and record every input snapshot and definition version in the output dataset manifest."
+        },
+        {
+          "title": "Serving path and capacity",
+          "body": "A materializer reads committed feature revisions in small batches. It checkpoints after each batch has succeeded or the store has confirmed that a newer version is already present. Compare (event time, revision) with the current item as part of a conditional DynamoDB write to prevent a replay or backfill from rolling the item back. Delayed input that changes the latest aggregation window can publish a higher revision at that same event time. Each online key includes tenant, entity and feature group version. Eight separate lookups per vector at 100,000 reads/s would mean 800,000 item lookups/s. Pack fields that are computed and read together into bounded items, accepting some write amplification, and fetch required groups in parallel. Per-group consistency is enough here. A model that needs several values atomically should read one group item."
+        },
+        {
+          "title": "Build a point-in-time training dataset",
+          "body": "A dataset request pins the entity and label input plus a snapshot of each historical feature table and the feature definition versions. For each entity and prediction timestamp t, filter to matching rows with event time ≤ t and known-at time ≤ t, then choose the newest event time and revision still inside the validity window. Example: value 7 for 09:55 was known at 09:56. A revised value of 9 for 09:55 was first known at 10:05. A training row at 10:00 gets 7, even when generated after 10:05. Mark an unavailable feature as missing and apply the model’s documented default policy. The Iceberg snapshot pins the input rows. The two time constraints define which of those rows a historical training example may use."
+        },
+        {
+          "title": "Recovery and measurement",
+          "body": "If streaming falls behind, continue bounded reads with freshness metadata. When a value passes its allowed age, return an agreed default plus a missing flag, or fail that prediction when its required feature cannot be served safely. Rebuild the online view by replaying committed history, retaining the version checks throughout. For serving tests, inject a slow partition and duplicate materializer writes and assert no item version regresses. For offline tests, introduce a backdated correction and ensure the older training row stays the same. Track accepted-to-online latency, source lag, stale and missing rates, lookup p95 and deviations from logged prediction features."
+        }
+      ],
+      "board": [
+        {
+          "title": "Publish and materialize a feature",
+          "steps": [
+            {
+              "name": "Feature computation",
+              "detail": "Produces values with event time and a definition version."
+            },
+            {
+              "name": "Historical feature table",
+              "detail": "Commits an immutable revision and records when it became known.",
+              "stackIds": [
+                "feature-history"
+              ]
+            },
+            {
+              "name": "Online materializer",
+              "detail": "Reads committed revisions and retries with the same revision."
+            },
+            {
+              "name": "Regional feature store",
+              "detail": "Replaces the current group only if the stored version is older.",
+              "stackIds": [
+                "feature-serving"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Get features for a prediction",
+          "steps": [
+            {
+              "name": "Prediction service",
+              "detail": "Requests versioned feature groups for an entity."
+            },
+            {
+              "name": "Feature API",
+              "detail": "Checks the request and reads the groups in parallel."
+            },
+            {
+              "name": "Regional feature store",
+              "detail": "Returns values, revisions, and event times.",
+              "stackIds": [
+                "feature-serving"
+              ]
+            },
+            {
+              "name": "Feature API",
+              "detail": "Applies the model’s freshness and missing-value policy."
+            }
+          ]
+        },
+        {
+          "title": "Build a training dataset",
+          "steps": [
+            {
+              "name": "Dataset request",
+              "detail": "Passes entity IDs, prediction times, and feature versions."
+            },
+            {
+              "name": "Historical feature table",
+              "detail": "Supplies rows from the pinned snapshots.",
+              "stackIds": [
+                "feature-history"
+              ]
+            },
+            {
+              "name": "Point-in-time join",
+              "detail": "Selects each feature as it was known by the request’s prediction time."
+            },
+            {
+              "name": "Dataset and manifest",
+              "detail": "Save the output with the exact input and definition versions."
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "feature-history",
+          "name": "Apache Iceberg on object storage",
+          "role": "Durable revision history and reproducible datasets.",
+          "reason": "Store immutable historical rows and pin dataset input snapshots. Query rows by entity and time for point-in-time retrieval.",
+          "tradeoff": "Compaction and snapshot retention require active management. Historical lookups are batch queries and have a different latency budget.",
+          "highlight": true
+        },
+        {
+          "id": "feature-serving",
+          "name": "Amazon DynamoDB",
+          "role": "Low-latency online projection.",
+          "reason": "Key queries by tenant, entity and feature group version. Conditional writes compare the incoming event time and revision with the current item.",
+          "tradeoff": "Large grouped items cost more to update. Read timeouts and materialization lag still require explicit freshness and fallback policies.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Publish versioned feature values, serve the current vector, and build training datasets as of each prediction time.",
+        "constraints": "100,000 online reads/s, p95 under 20 ms, online materialization within 60 seconds at normal load, 90 days of dataset reproducibility.",
+        "outOfScope": "Training or running the model and designing feature transformations.",
+        "entities": "Entity, feature group and definition version, event time, known-at time, revision, dataset manifest.",
+        "interfaces": [
+          {
+            "call": "publish(entity, groupVersion, eventTime, revision, values)",
+            "purpose": "Commit a feature revision to historical storage."
+          },
+          {
+            "call": "GET /features/{groupVersion}/{entity}",
+            "purpose": "Read values and freshness for one online group."
+          },
+          {
+            "call": "POST /training-datasets",
+            "purpose": "Build a versioned dataset for entity and prediction-time pairs."
+          }
+        ],
+        "baseline": "Append feature revisions to an Iceberg table and project the latest revision for each group and entity into DynamoDB. Online reads fetch the prepared values. Offline jobs join pinned snapshots to the requested entity and prediction times.",
+        "deepDives": [
+          {
+            "question": "What if a correction written at 10:05 has an event time of 09:55?",
+            "response": "A 10:00 training row can use only feature versions whose event time and known-at time are at or before 10:00. The correction can inform later examples, while the earlier available version remains valid for the 10:00 row."
+          },
+          {
+            "question": "How do you stop a backfill or a projector outage from breaking serving?",
+            "response": "Use a conditional write so an older event time, or an older revision at the same time, cannot replace the current group. Return freshness with reads and apply a model-specific default or error if the group grows too old."
+          }
+        ],
+        "verify": "Inject late revisions, materializer crashes and out-of-order retries at peak read load. Check that training rows exclude future knowledge, online revisions never regress, and serving p95 and freshness stay within the defined targets under normal load."
+      }
     }
   },
   "systems": [
@@ -4528,48 +4680,104 @@
         "Explain how the browser resumes while new updates are still arriving.",
         "Size a popular match’s fan-out and explain how slow connections affect other viewers."
       ]
+    },
+    {
+      "id": "ml-feature-store",
+      "title": "Design an online and offline feature store",
+      "topic": "ML data freshness and historical correctness",
+      "tag": "Advanced",
+      "scenario": "A recommendation team uses features such as a user’s number of views in the previous hour. Prediction services need current values, while data scientists need historical values for model training. Design a store that serves 100,000 feature-vector reads per second at peak with p95 under 20 ms, publishes accepted updates to the serving store within 60 seconds under normal load, and reproduces training datasets for 90 days. Late events and backfills can change past feature values. A training row from 10:00 must only use information the feature pipeline knew at 10:00.",
+      "guide": [
+        "Clarify which updates count as accepted and whether training should match exactly what a past prediction saw.",
+        "Trace a new feature value to the prediction service and the training dataset. Which copy owns history?",
+        "Draw one timeline with a delayed correction. Which version is valid for a training row before it arrived?",
+        "Explain what the prediction service sees if the online store stops getting updates."
+      ]
     }
   ],
   "trend": {
-    "title": "Test agent-facing API and tool changes with matched runs",
-    "intro": "A change to a tool schema, error message or help text can change whether an agent completes a task. Give the same task to the same agent under two versions of that interface, and verify the result in the system the agent uses.",
+    "title": "Make agent workflow actions safe to retry",
+    "intro": "GitHub Agentic Workflows’ November 28 prerelease describes a work queue that can rerun a job if it stops after applying a change but before recording completion. A workflow that creates a record or posts an update needs a way to recognize that the same operation already succeeded.",
     "points": [
       {
-        "title": "Choose a task that exposes the interface",
-        "text": "Pick a representative goal, such as connecting two shapes in a diagram. Verify that the saved arrow actually points to both shape IDs and follows them when a shape moves. A screenshot can miss that failure."
+        "title": "Use one operation ID across attempts",
+        "text": "Persist an ID for the intended change before the first attempt. For example, a nightly report job can use a key scoped to its project and report date. Reuse that key when the worker retries, and treat a change to the intended report as a separate operation."
       },
       {
-        "title": "Vary one part of the interface per comparison",
-        "text": "Run the same tasks against old and new tool schemas with the same model, prompt, starting data and grading rules. Repeat each condition and compare results by task. A stricter grader is a separate change and can alter the score even when the agent stays the same."
+        "title": "Put deduplication where the change is committed",
+        "text": "Use the target API’s idempotency key when available. If you own the target, save the key and write the result in one transaction, then return the existing result on a retry. If an external target cannot deduplicate, reconcile uncertain outcomes before repeating the change."
       },
       {
-        "title": "Use the failed steps to improve the contract",
-        "text": "Read traces for tasks that still fail. If agents repeatedly create arrows that look connected but detach during an edit, take shape IDs as tool inputs and let the application create the binding. Add the failing case as a regression check."
+        "title": "Test the moment after the change succeeds",
+        "text": "In a test environment, stop the worker after the target accepts the report but before the queue records completion. Replay the job. Check that the result exists once and that the next attempt can report success. Also test repeated attempts after the target’s deduplication window expires."
       }
     ],
-    "sourceTitle": "Together AI · Introducing Hurdle",
-    "sourceUrl": "https://www.together.ai/blog/introducing-hurdle-run-agent-evals-on-your-api-skills-and-docs",
-    "readingTitle": "Pouria Jahandideh · Scoring a diagram agent’s saved state",
-    "readingUrl": "https://pjsofts.github.io/blog/diagram-agent-eval-baseline/",
-    "readingSummary": "A November 27 workshop write-up shows how structural checks exposed disconnected diagram elements. Its tool revision also changed the prompt, so the observed score gain does not isolate the schema’s effect.",
+    "sourceTitle": "GitHub Agentic Workflows · v1.4.1 prerelease",
+    "sourceUrl": "https://github.com/github/gh-aw/releases/tag/v1.4.1",
+    "readingTitle": "Amazon Builders’ Library · Making retries safe with idempotent APIs",
+    "readingUrl": "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+    "readingSummary": "Explains using caller-supplied request IDs, recording them atomically with mutations, and handling late retries or key reuse with different parameters.",
     "sources": [
       {
-        "title": "Together AI · Introducing Hurdle (November 25)",
-        "url": "https://www.together.ai/blog/introducing-hurdle-run-agent-evals-on-your-api-skills-and-docs",
-        "note": "Describes repeating the same agent tasks under different interface conditions and grading observable API activity and artifacts."
+        "title": "GitHub Agentic Workflows · v1.4.1 prerelease (November 28)",
+        "url": "https://github.com/github/gh-aw/releases/tag/v1.4.1",
+        "note": "The release notes call out at-least-once application of queue effects as a breaking change in work-queue protocol v4."
       },
       {
-        "title": "Pouria Jahandideh · Diagram-agent evaluation (November 27)",
-        "url": "https://pjsofts.github.io/blog/diagram-agent-eval-baseline/",
-        "note": "Reports structural checks, a tool schema that accepts shape references, and saved results for 14 workshop tasks. Multiple changes were made between the comparison runs."
+        "title": "GitHub Agentic Workflows · Work Queue Specification",
+        "url": "https://github.github.com/gh-aw/specs/work-queue-specification/#124-finish",
+        "note": "Explains why a stopped worker can leave an applied change without a recorded completion, allowing the next attempt to repeat it."
+      },
+      {
+        "title": "Amazon Builders’ Library · Making retries safe with idempotent APIs",
+        "url": "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+        "note": "Describes an implementation using a stable request identifier and an atomic state change. The deduplication window is part of the receiving API’s contract."
       }
     ],
-    "reviewSummary": "The November 27 case study and Hurdle release add a practical test for agent-facing interfaces. Use fixed grading and change one tool or documentation condition at a time. The small workshop demonstrates a failure mode; each team needs its own matched runs to measure whether an interface change helps.",
-    "reviewed": "2026-11-28",
-    "updated": "2026-11-28"
+    "reviewSummary": "GitHub’s November 28 prerelease gives teams evaluating its v4 work queue a specific failure to test before upgrading. The behavior is documented for that queue version. For other runtimes, check their retry rules and the target API’s deduplication guarantees before choosing a recovery design.",
+    "reviewed": "2026-11-29",
+    "updated": "2026-11-29"
   },
-  "featuredSystemId": "live-sports-scores",
+  "featuredSystemId": "ml-feature-store",
   "trendHistory": [
+    {
+      "title": "Test agent-facing API and tool changes with matched runs",
+      "intro": "A change to a tool schema, error message or help text can change whether an agent completes a task. Give the same task to the same agent under two versions of that interface, and verify the result in the system the agent uses.",
+      "points": [
+        {
+          "title": "Choose a task that exposes the interface",
+          "text": "Pick a representative goal, such as connecting two shapes in a diagram. Verify that the saved arrow actually points to both shape IDs and follows them when a shape moves. A screenshot can miss that failure."
+        },
+        {
+          "title": "Vary one part of the interface per comparison",
+          "text": "Run the same tasks against old and new tool schemas with the same model, prompt, starting data and grading rules. Repeat each condition and compare results by task. A stricter grader is a separate change and can alter the score even when the agent stays the same."
+        },
+        {
+          "title": "Use the failed steps to improve the contract",
+          "text": "Read traces for tasks that still fail. If agents repeatedly create arrows that look connected but detach during an edit, take shape IDs as tool inputs and let the application create the binding. Add the failing case as a regression check."
+        }
+      ],
+      "sourceTitle": "Together AI · Introducing Hurdle",
+      "sourceUrl": "https://www.together.ai/blog/introducing-hurdle-run-agent-evals-on-your-api-skills-and-docs",
+      "readingTitle": "Pouria Jahandideh · Scoring a diagram agent’s saved state",
+      "readingUrl": "https://pjsofts.github.io/blog/diagram-agent-eval-baseline/",
+      "readingSummary": "A November 27 workshop write-up shows how structural checks exposed disconnected diagram elements. Its tool revision also changed the prompt, so the observed score gain does not isolate the schema’s effect.",
+      "sources": [
+        {
+          "title": "Together AI · Introducing Hurdle (November 25)",
+          "url": "https://www.together.ai/blog/introducing-hurdle-run-agent-evals-on-your-api-skills-and-docs",
+          "note": "Describes repeating the same agent tasks under different interface conditions and grading observable API activity and artifacts."
+        },
+        {
+          "title": "Pouria Jahandideh · Diagram-agent evaluation (November 27)",
+          "url": "https://pjsofts.github.io/blog/diagram-agent-eval-baseline/",
+          "note": "Reports structural checks, a tool schema that accepts shape references, and saved results for 14 workshop tasks. Multiple changes were made between the comparison runs."
+        }
+      ],
+      "reviewSummary": "The November 27 case study and Hurdle release add a practical test for agent-facing interfaces. Use fixed grading and change one tool or documentation condition at a time. The small workshop demonstrates a failure mode; each team needs its own matched runs to measure whether an interface change helps.",
+      "reviewed": "2026-11-28",
+      "updated": "2026-11-28"
+    },
     {
       "title": "Calibrate offline agent scores against what users experience",
       "intro": "Offline evaluations can catch regressions before users see a change. To use a score for release decisions, first learn how well it predicts the outcome you care about in production. For a support agent, compare changes in offline task success with changes in correctly resolved cases.",
