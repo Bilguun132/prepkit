@@ -2150,45 +2150,60 @@
     {
       "id": "graphs",
       "title": "Graph traversal",
-      "subtitle": "Track visited nodes while exploring connections.",
-      "summary": "A graph search expands neighboring nodes and marks each as visited to avoid repeated work.",
+      "subtitle": "Follow connections without exploring the same place twice.",
+      "summary": "Breadth-first search explores nearby nodes first. Keep a set of discovered nodes so a loop or a second route cannot add the same node again.",
       "principles": [
-        "Use a queue for breadth-first shortest paths in unweighted graphs.",
-        "Mark nodes visited when enqueuing them.",
-        "For components, start a traversal at every still-unvisited node."
+        "In BFS, mark a node discovered as soon as you add it to the queue.",
+        "When all edges count as one step, the first BFS discovery gives a minimum step count from the starting node.",
+        "A search visits the nodes it can reach. To find every component of an undirected graph, start again at each undiscovered node."
       ],
       "conceptFrames": {
         "items": [
           "A",
           "B",
           "C",
-          "D"
+          "D",
+          "E"
         ],
         "frames": [
           {
             "active": [
               0
             ],
-            "caption": "Observe the current state: A.",
-            "state": "A"
-          },
-          {
-            "active": [
-              0,
-              1
-            ],
-            "caption": "Apply the pattern and update the stored state: B.",
-            "state": "B"
+            "state": "Edges: A–B, A–C, B–D, C–D. Queue: [A]",
+            "caption": "E has no edges. Mark A discovered at distance 0 and add it to the queue."
           },
           {
             "active": [
               0,
               1,
+              2
+            ],
+            "state": "Queue: [B, C]. Discovered: {A, B, C}",
+            "caption": "Process A. Add both neighbors at distance 1 and mark them discovered."
+          },
+          {
+            "active": [
+              1,
+              3
+            ],
+            "state": "Queue: [C, D]. Discovered: {A, B, C, D}",
+            "caption": "Process B. A is already discovered. Add D at distance 2."
+          },
+          {
+            "active": [
               2,
               3
             ],
-            "caption": "The invariant leads to the result: D.",
-            "state": "D"
+            "state": "Queue: [D]. D is already discovered",
+            "caption": "Process C. It also leads to D. Skip D because B already added it to the queue."
+          },
+          {
+            "active": [
+              3
+            ],
+            "state": "Queue: []. Distances: A=0, B=1, C=1, D=2",
+            "caption": "Process D. Both neighbors are already known. The search ends without reaching E."
           }
         ]
       },
@@ -2199,37 +2214,75 @@
           "number": 200,
           "url": "https://leetcode.com/problems/number-of-islands/",
           "prompt": "Count connected groups of land in a grid.",
-          "why": "Flood-fill each unvisited land cell and mark its whole component.",
+          "why": "Start a search at each undiscovered land cell. Flood fill reaches every land cell in that island, and the discovered set stops the scan from counting it again.",
           "visual": {
             "items": [
-              "A",
-              "B",
-              "C",
-              "D"
+              1,
+              1,
+              0,
+              0,
+              0,
+              1
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Number of Islands.",
-                "state": "A"
+                "state": "Row 0: 110. Row 1: 001. Islands: 0",
+                "caption": "The tiles are flattened row by row. Positions 0–2 are row 0 and positions 3–5 are row 1."
               },
               {
                 "active": [
+                  0
+                ],
+                "state": "Islands: 1. Queue: [(0,0)]",
+                "caption": "The scan finds new land in the top-left corner. Count it and start a flood fill."
+              },
+              {
+                "active": [
+                  0,
                   1
                 ],
-                "caption": "Flood-fill each unvisited land cell and mark its whole component.",
-                "state": "B"
+                "state": "Islands: 1. Queue: [(0,1)]",
+                "caption": "Process (0,0). Mark its right neighbor as discovered and enqueue it."
               },
               {
                 "active": [
-                  2
+                  0,
+                  1
                 ],
-                "caption": "Apply the same invariant to complete Number of Islands.",
-                "state": "D"
+                "state": "Islands: 1. Queue: []. First island: {(0,0), (0,1)}",
+                "caption": "Process (0,1). The bottom-right cell touches it only diagonally and stays undiscovered."
+              },
+              {
+                "active": [
+                  5
+                ],
+                "state": "Islands: 2. Queue: [(1,2)]",
+                "caption": "The scan reaches the bottom-right corner. It belongs to a new island."
+              },
+              {
+                "active": [
+                  5
+                ],
+                "state": "Islands: 2. Queue: []",
+                "caption": "Process (1,2). It has no land neighbors. The scan is complete."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Grid rows: [\"110\", \"001\"], where 1 is land and 0 is water. Only horizontal and vertical neighbors count.",
+            "output": "2 islands. Top-left (0,0) and (0,1) are together. Bottom-right (1,2) is separate.",
+            "steps": [
+              "Scan each cell. At (0,0), find undiscovered land. Count island 1, mark that cell discovered, and enqueue it.",
+              "Process (0,0). Of its neighbors, only (0,1) is new land. Mark and enqueue it.",
+              "Process (0,1). It has no new land neighbors. The queue empties and the first island is finished.",
+              "Resume scanning. Skip the land already found and all water. Reach (1,2), count island 2, and flood fill it. It has no land neighbor."
+            ],
+            "whyItWorks": "Every cell reached along a path of adjacent land belongs to the same island. A search marks the whole island, so every later start must belong to a different island.",
+            "cost": "O(rows × columns) time because each cell is scanned once and each land cell is queued at most once. A separate discovered set and queue can take O(rows × columns) extra space.",
+            "pitfall": "A diagonal touch does not join islands. Check row and column bounds before looking at a neighbor, and mark it when you enqueue it."
           }
         },
         {
@@ -2238,37 +2291,58 @@
           "number": 133,
           "url": "https://leetcode.com/problems/clone-graph/",
           "prompt": "Deep-copy a connected graph.",
-          "why": "Map each original node to one clone before recursively cloning neighbors.",
+          "why": "Use a map from each original node to its copy. Create and register a copy the first time you find a node, then reuse that copy everywhere.",
           "visual": {
             "items": [
-              "A",
-              "B",
-              "C",
-              "D"
+              1,
+              2,
+              3
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Clone Graph.",
-                "state": "A"
+                "state": "Map: {1→1′}. Queue: [1]",
+                "caption": "Create 1′ before following any edges. The highlighted tiles are originals."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2
+                ],
+                "state": "1′: [2′, 3′]. Queue: [2, 3]",
+                "caption": "Process original 1. Create and register its two neighbor copies and link 1′ to them."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "Map each original node to one clone before recursively cloning neighbors.",
-                "state": "B"
+                "state": "2′: [1′, 3′]. Queue: [3]",
+                "caption": "Process original 2. Both neighbor copies already exist. Reuse them."
               },
               {
                 "active": [
                   2
                 ],
-                "caption": "Apply the same invariant to complete Clone Graph.",
-                "state": "D"
+                "state": "3′: [1′, 2′]. Queue: []. Return 1′",
+                "caption": "Process original 3. All three copies now have their complete neighbor lists."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "A triangle with neighbors 1: [2, 3], 2: [1, 3], 3: [1, 2]. The starting node is 1.",
+            "output": "Return the new node 1′. Its graph has neighbors 1′: [2′, 3′], 2′: [1′, 3′], 3′: [1′, 2′].",
+            "steps": [
+              "Create copy 1′, store original 1 → copy 1′ in a map, and queue original 1.",
+              "Process original 1. Create and register copies 2′ and 3′, queue originals 2 and 3, and add 2′ and 3′ as neighbors of 1′.",
+              "Process original 2. Its neighbors already have copies, so add 1′ and 3′ to 2′ without creating or queuing more nodes.",
+              "Process original 3 in the same way. Add 1′ and 2′ to 3′ and return the copy of the starting node."
+            ],
+            "whyItWorks": "The first encounter creates exactly one copy per original. Processing each original’s neighbor list reconstructs each connection between the corresponding copies, including edges that lead back to nodes seen earlier.",
+            "cost": "O(V + E) time for V nodes and E edges. The map and queue use O(V) extra space, and the returned copy uses O(V + E).",
+            "pitfall": "Register a new copy before exploring that node’s neighbors, or a cycle can create duplicate copies or unbounded recursion. Add references to copied neighbors. For a missing starting node, return None."
           }
         },
         {
@@ -2277,40 +2351,88 @@
           "number": 207,
           "url": "https://leetcode.com/problems/course-schedule/",
           "prompt": "Determine whether prerequisite courses contain a cycle.",
-          "why": "A topological ordering exists exactly when every node can be removed by indegree.",
+          "why": "Count how many prerequisites remain for each course. Take available courses first and see whether that process can finish all of them.",
           "visual": {
             "items": [
-              "A",
-              "B",
-              "C",
-              "D"
+              0,
+              1,
+              2
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Course Schedule.",
-                "state": "A"
+                "state": "Edges: 0→1, 1→2, 2→1. Counts: [0, 2, 1]. Queue: [0]",
+                "caption": "Only course 0 has no unfinished prerequisites."
               },
               {
                 "active": [
+                  0,
                   1
                 ],
-                "caption": "A topological ordering exists exactly when every node can be removed by indegree.",
-                "state": "B"
+                "state": "Finished: [0]. Counts: [0, 1, 1]. Queue: []",
+                "caption": "Finish 0 and remove its contribution to course 1’s count. Neither remaining course is ready."
               },
               {
                 "active": [
+                  1,
                   2
                 ],
-                "caption": "Apply the same invariant to complete Course Schedule.",
-                "state": "D"
+                "state": "Cycle: 1→2→1. Finished: 1 of 3. Result: false",
+                "caption": "Each of the two remaining courses depends on the other. There is no valid order."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Three courses and prerequisites [[1,0], [2,1], [1,2]]. A pair [course, prerequisite] points from prerequisite to course.",
+            "output": "False. Course 0 can finish, but courses 1 and 2 still need each other.",
+            "steps": [
+              "Draw 0 → 1, 1 → 2, and 2 → 1. Count incoming edges, called indegrees. Courses 0, 1, and 2 start with counts [0, 2, 1].",
+              "Queue course 0 because it has zero prerequisites remaining. Finish it and reduce course 1’s count from 2 to 1.",
+              "The queue is empty, but only 1 of 3 courses is finished. Courses 1 and 2 still form a loop. Return False."
+            ],
+            "whyItWorks": "A zero count means all prerequisites have been finished. Taking that course is safe. If unfinished courses all have a prerequisite among the unfinished set, repeatedly following those edges must eventually return to an earlier course.",
+            "cost": "O(V + E) time and O(V + E) extra space for V courses and E prerequisite pairs, including the adjacency lists.",
+            "pitfall": "Build the edge from prerequisite to course for this simulation. Add a course when its remaining count first reaches zero. Include courses with no edges in the initial scan."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Imagine exploring a transit map without revisiting the same stop. Start at one station, find the stops one ride away, then the stops two rides away. Two different routes can lead to the same stop. Keep track of what you have already found so it enters your plan once.",
+        "terms": [
+          {
+            "term": "Node and edge",
+            "definition": "A node is a place or item. An edge is a connection. A directed edge can be followed only from its source to its destination."
+          },
+          {
+            "term": "Neighbors and adjacency list",
+            "definition": "Neighbors are the nodes reached in one step. An adjacency list stores each node and the neighbors you can reach directly from it."
+          },
+          {
+            "term": "Queue",
+            "definition": "A list of work where the oldest item comes out first. BFS uses it to explore in order of distance from the start."
+          },
+          {
+            "term": "Discovered set",
+            "definition": "The nodes you have already found, including nodes still waiting in the queue."
+          },
+          {
+            "term": "Connected component",
+            "definition": "In a graph with two-way edges, a group of nodes that can all reach each other, with no edge to another such group."
+          }
+        ],
+        "steps": [
+          "Choose a start, mark it discovered, and add it to the queue.",
+          "Take the oldest node. For each of its neighbors, check whether you have already discovered it.",
+          "For each new neighbor, record its distance as one more than the current distance, mark it discovered, and add it to the queue.",
+          "Repeat until the queue is empty. If you need to cover a disconnected graph, start another search at an undiscovered node."
+        ],
+        "check": {
+          "question": "A connects to B and C. Both B and C connect to D. If B is processed before C, how many times should D enter the queue? How many edges from A to D?",
+          "answer": "D enters once, when B first discovers it. C then sees it in the discovered set and skips it. Its distance from A is two edges."
+        }
+      }
     },
     {
       "id": "heaps",
@@ -5972,5 +6094,5 @@
       }
     }
   ],
-  "featuredTopicId": "trees"
+  "featuredTopicId": "graphs"
 }

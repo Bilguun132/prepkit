@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-11-29T08:07:28+08:00",
+  "lastUpdated": "2026-11-30T07:59:41+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -4238,6 +4238,163 @@
         ],
         "verify": "Inject late revisions, materializer crashes and out-of-order retries at peak read load. Check that training rows exclude future knowledge, online revisions never regress, and serving p95 and freshness stay within the defined targets under normal load."
       }
+    },
+    "account-data-deletion": {
+      "intro": "Commit a durable deleted-account marker, block product access, and fan out asynchronous work to known data owners. Keep the deletion ledger independent of the snapshots it must protect.",
+      "sections": [
+        {
+          "title": "Scope, deadlines, and status",
+          "body": "Cover product-owned stores and derived copies mapped to an immutable account ID that will never be reused. An authorized request is accepted after the deletion transaction commits. Return a request-scoped status receipt that still works after account login is disabled. Separate request accepted, product access blocked, live deletion verified, and backups expired. Scope status responses to the requester and avoid placing raw personal data in operation logs. Escalate stores that cannot confirm deletion within the normal cleanup window."
+        },
+        {
+          "title": "Accept and block reads",
+          "body": "Use one PostgreSQL transaction to mark the account deleted, create or recover its idempotent deletion request, and append an outbox record. The marker is also called a tombstone. Keep a minimal deletion ledger with the account ID and deletion version, replicated and recoverable independently of product backups. Route product reads through an access check that rejects a deleted subject, including search results loaded from a stale index. Use an authoritative status read to issue allow decisions that expire at most 20 seconds from the start of that check. Cache hits cannot extend that deadline. Check expiry before releasing data and deny when fresh status is unavailable. That leaves room inside the 30-second bound for delay and clock uncertainty. Product surfaces that do not pass through that check need an equivalent barrier before joining the service."
+        },
+        {
+          "title": "Delete every registered copy",
+          "body": "Maintain a versioned inventory of stores, how they find records by account ID, and what they must verify. The outbox relay publishes to Kafka and each registered owner consumes with its own group. For each request and store, first install a durable fence that prevents new writes for that account, then purge existing copies, verify against the store, and persist a result. Enforce the fence at the write destination or in the same serialized processing path so an already-admitted write cannot race the purge. Store failures are retried independently. One successful store or a queue acknowledgement does not establish completion. Reconcile the task ledger against a consistent inventory version before advancing status. Register new stores in a pending state and require them to apply the active deletion ledger before taking live traffic."
+        },
+        {
+          "title": "Replay and restore without resurrecting data",
+          "body": "Apply durable delete markers to all consumers that can materialize old data, including warehouse backfills. Keep markers until every supported replay and restore source that could contain the deleted data has expired or been sanitized. Restore into an isolated environment, then apply deletion records newer than the backup’s recorded ledger position. Tail new deletions during validation and promotion, and keep the product access check enabled after promotion. If a backup lacks a reliable position, reconcile against the complete retained ledger. If that ledger is unavailable or cannot cover the restored state, keep the restored store isolated. Label backups pending expiry until the backup inventory verifies they have expired."
+        },
+        {
+          "title": "Tradeoffs and verification",
+          "body": "A central deletion authority makes status and recovery auditable, while every store still needs its own purge and verification logic. Failing closed on uncertain status can hide active accounts temporarily during a control-plane outage. A short-lived cached allow decision reduces load without letting an old allow outlive the product visibility bound. Test with a synthetic account present in every registered data store. Stop a consumer mid-purge, replay an older event, and restore a snapshot from before the request. Verify that no product result exposes the account after the visibility deadline and that verified completion only advances after all required receipts arrive."
+        }
+      ],
+      "board": [
+        {
+          "title": "Accept a deletion request",
+          "steps": [
+            {
+              "name": "Account owner",
+              "detail": "Submits an authorized deletion request with a retry key."
+            },
+            {
+              "name": "Deletion service",
+              "detail": "Resolves the immutable account ID and creates or recovers a request."
+            },
+            {
+              "name": "Deletion ledger and outbox",
+              "detail": "Commit the deletion marker and task event together.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Product access check",
+              "detail": "Hides deleted accounts after any cached allow decision expires.",
+              "stackIds": [
+                "ledger"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Fan out and verify live cleanup",
+          "steps": [
+            {
+              "name": "Outbox relay",
+              "detail": "Publishes the committed request for registered stores.",
+              "stackIds": [
+                "event-log"
+              ]
+            },
+            {
+              "name": "Store workers",
+              "detail": "Fence writes, purge records, and check for remaining copies.",
+              "stackIds": [
+                "event-log"
+              ]
+            },
+            {
+              "name": "Status tracker",
+              "detail": "Records verified results and flags missing stores or expired deadlines.",
+              "stackIds": [
+                "ledger"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Reconcile a restored snapshot",
+          "steps": [
+            {
+              "name": "Recovery service",
+              "detail": "Restores old data into isolation with a known ledger position."
+            },
+            {
+              "name": "Deletion ledger",
+              "detail": "Supplies newer markers independently of the restored store.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Recovery service",
+              "detail": "Reapplies deletions and tails new ones during promotion."
+            },
+            {
+              "name": "Product access check",
+              "detail": "Continues enforcing deletion after promotion.",
+              "stackIds": [
+                "ledger"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "ledger",
+          "name": "PostgreSQL",
+          "role": "Deletion requests, markers, receipts, and outbox.",
+          "reason": "Commit the tombstone and outbox atomically. Use unique keys to deduplicate request acceptance and per-store results.",
+          "tradeoff": "Reads that need fresh state depend on the ledger. Authorize only while cached allow decisions are fresh and preserve the ledger across product restores.",
+          "highlight": true
+        },
+        {
+          "id": "event-log",
+          "name": "Apache Kafka",
+          "role": "Replayable fan-out to store owners.",
+          "reason": "Independent consumer groups let each store progress and replay separately. Use the immutable account ID as the partition key.",
+          "tradeoff": "Broker retention is finite and a relay or consumer can run twice. Recover missing work from the durable task inventory and make each store handler repeat-safe.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Accept requests, block reads, delete registered copies, and report verified progress.",
+        "constraints": "Hide product data within 30 seconds. Verify live deletion within 24 hours normally. Enforce a 30-day backup retention limit and preserve deletions across restores.",
+        "outOfScope": "Unmanaged downloads and deciding which accounts or data are legally subject to deletion.",
+        "entities": "Immutable account ID, deletion request and marker, store inventory, per-store result, backup ledger position.",
+        "interfaces": [
+          {
+            "call": "POST /account/deletion-requests",
+            "purpose": "Commit the deletion and return an authorized status receipt."
+          },
+          {
+            "call": "GET /deletion-requests/{id}",
+            "purpose": "Read the verified stage using scoped authorization."
+          },
+          {
+            "call": "applyDeletion(accountId, deletionVersion)",
+            "purpose": "Have a store block writes, purge in-scope data, and verify the outcome."
+          }
+        ],
+        "baseline": "Commit the account marker and outbox in PostgreSQL. Product reads consult deletion status. Kafka fans out the request to store owners, and the status service advances only after reconciling their verified results with the inventory.",
+        "deepDives": [
+          {
+            "question": "How can you meet 30 seconds if an index or warehouse is offline?",
+            "response": "Check deletion status at the product read boundary even when data comes from a derived store. Cap the lifetime of cached allow decisions and deny when they expire without a refresh. Clean and verify the copies asynchronously."
+          },
+          {
+            "question": "What stops a backup restore or replay from reviving the account?",
+            "response": "Recover the ledger independently. Reapply all required markers in isolation, fence writes at materialization, and keep consulting the current ledger on product reads. Only promote the restored store once it has reconciled and can keep up with new deletes."
+          }
+        ],
+        "verify": "Delete a synthetic account while delaying one store and replaying an old write. Restore a snapshot taken before deletion. Check the read cutoff, per-store receipts, and the absence of revived records after promotion."
+      }
     }
   },
   "systems": [
@@ -4693,53 +4850,104 @@
         "Draw one timeline with a delayed correction. Which version is valid for a training row before it arrived?",
         "Explain what the prediction service sees if the online store stops getting updates."
       ]
+    },
+    {
+      "id": "account-data-deletion",
+      "title": "Design an account data deletion service",
+      "topic": "Deletion across systems and backup restores",
+      "tag": "Advanced",
+      "scenario": "Users can request deletion of their accounts and check its status. Data can live in an account database, object storage, a search index, an analytics warehouse, and backups. Stop exposing deleted-account data through product reads within 30 seconds of accepting a request. Verify live deletion within 24 hours under normal operation. Backup copies have a 30-day retention limit from creation. Explain how you stop an old event or a restore from bringing the account back.",
+      "guide": [
+        "Separate the deadline for blocking reads from live cleanup and expiry of backup copies.",
+        "Walk through one accepted request and name the source of truth for its status.",
+        "Show how a warehouse replay, late write, or old snapshot interacts with the delete marker.",
+        "Explain how you find every in-scope store and what counts as verified completion."
+      ]
     }
   ],
   "trend": {
-    "title": "Make agent workflow actions safe to retry",
-    "intro": "GitHub Agentic Workflows’ November 28 prerelease describes a work queue that can rerun a job if it stops after applying a change but before recording completion. A workflow that creates a record or posts an update needs a way to recognize that the same operation already succeeded.",
+    "title": "Bind remembered tool approvals to the configuration that runs",
+    "intro": "Deep Agents Code 0.2.16 changed how it remembers approvals for Model Context Protocol (MCP) servers. It binds the approval to the configuration after variable substitution. For teams building an agent runtime, the same pattern helps keep an approval tied to the tool launch the reviewer actually saw.",
     "points": [
       {
-        "title": "Use one operation ID across attempts",
-        "text": "Persist an ID for the intended change before the first attempt. For example, a nightly report job can use a key scoped to its project and report date. Reuse that key when the worker retries, and treat a change to the intended report as a separate operation."
+        "title": "Resolve launch settings before reviewing",
+        "text": "Build the effective configuration before showing the approval. Include the destination or local command, its scope, and relevant permissions. Mask secrets and use credential references or versions when those affect the approval."
       },
       {
-        "title": "Put deduplication where the change is committed",
-        "text": "Use the target API’s idempotency key when available. If you own the target, save the key and write the result in one transaction, then return the existing result on a retry. If an external target cannot deduplicate, reconcile uncertain outcomes before repeating the change."
+        "title": "Bind reuse to the reviewed configuration",
+        "text": "Key the saved decision to the project, server, and a fingerprint of the reviewed launch settings. Before connecting, compare against what will run. Ask for a new decision when the effective settings change, and start the connection with the configuration you checked."
       },
       {
-        "title": "Test the moment after the change succeeds",
-        "text": "In a test environment, stop the worker after the target accepts the report but before the queue records completion. Replay the job. Check that the result exists once and that the next attempt can report success. Also test repeated attempts after the target’s deduplication window expires."
+        "title": "Test with two harmless configurations",
+        "text": "Use two mock tool endpoints in a test workspace. Approve one, then switch the fixture to the second and verify that the old decision no longer applies. Check that unresolved configuration starts no connection and that logs keep credentials masked."
       }
     ],
-    "sourceTitle": "GitHub Agentic Workflows · v1.4.1 prerelease",
-    "sourceUrl": "https://github.com/github/gh-aw/releases/tag/v1.4.1",
-    "readingTitle": "Amazon Builders’ Library · Making retries safe with idempotent APIs",
-    "readingUrl": "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
-    "readingSummary": "Explains using caller-supplied request IDs, recording them atomically with mutations, and handling late retries or key reuse with different parameters.",
+    "sourceTitle": "LangChain · Deep Agents Code 0.2.16 release",
+    "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code%3D%3D0.2.16",
+    "readingTitle": "LangChain · MCP tools in Deep Agents Code",
+    "readingUrl": "https://docs.langchain.com/oss/deepagents/code/mcp-tools",
+    "readingSummary": "Describes project-level MCP trust, saved approvals tied to a server configuration fingerprint, and when changed settings require a fresh decision.",
     "sources": [
       {
-        "title": "GitHub Agentic Workflows · v1.4.1 prerelease (November 28)",
-        "url": "https://github.com/github/gh-aw/releases/tag/v1.4.1",
-        "note": "The release notes call out at-least-once application of queue effects as a breaking change in work-queue protocol v4."
+        "title": "LangChain · Deep Agents Code 0.2.16 release (November 28)",
+        "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code%3D%3D0.2.16",
+        "note": "The release binds saved approvals to launch values after interpolation and shows resolved values during review."
       },
       {
-        "title": "GitHub Agentic Workflows · Work Queue Specification",
-        "url": "https://github.github.com/gh-aw/specs/work-queue-specification/#124-finish",
-        "note": "Explains why a stopped worker can leave an applied change without a recorded completion, allowing the next attempt to repeat it."
-      },
-      {
-        "title": "Amazon Builders’ Library · Making retries safe with idempotent APIs",
-        "url": "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
-        "note": "Describes an implementation using a stable request identifier and an atomic state change. The deduplication window is part of the receiving API’s contract."
+        "title": "LangChain · MCP tools in Deep Agents Code",
+        "url": "https://docs.langchain.com/oss/deepagents/code/mcp-tools",
+        "note": "Documents the project and server scope of saved approvals and how configuration changes affect them."
       }
     ],
-    "reviewSummary": "GitHub’s November 28 prerelease gives teams evaluating its v4 work queue a specific failure to test before upgrading. The behavior is documented for that queue version. For other runtimes, check their retry rules and the target API’s deduplication guarantees before choosing a recovery design.",
-    "reviewed": "2026-11-29",
-    "updated": "2026-11-29"
+    "reviewSummary": "The November 28 release adds a specific way to scope remembered approvals when tool settings are resolved at launch. It documents one runtime’s behavior. Other runtimes need their own tests for when permissions, configuration, or connection settings change.",
+    "reviewed": "2026-11-30",
+    "updated": "2026-11-30"
   },
-  "featuredSystemId": "ml-feature-store",
+  "featuredSystemId": "account-data-deletion",
   "trendHistory": [
+    {
+      "title": "Make agent workflow actions safe to retry",
+      "intro": "GitHub Agentic Workflows’ November 28 prerelease describes a work queue that can rerun a job if it stops after applying a change but before recording completion. A workflow that creates a record or posts an update needs a way to recognize that the same operation already succeeded.",
+      "points": [
+        {
+          "title": "Use one operation ID across attempts",
+          "text": "Persist an ID for the intended change before the first attempt. For example, a nightly report job can use a key scoped to its project and report date. Reuse that key when the worker retries, and treat a change to the intended report as a separate operation."
+        },
+        {
+          "title": "Put deduplication where the change is committed",
+          "text": "Use the target API’s idempotency key when available. If you own the target, save the key and write the result in one transaction, then return the existing result on a retry. If an external target cannot deduplicate, reconcile uncertain outcomes before repeating the change."
+        },
+        {
+          "title": "Test the moment after the change succeeds",
+          "text": "In a test environment, stop the worker after the target accepts the report but before the queue records completion. Replay the job. Check that the result exists once and that the next attempt can report success. Also test repeated attempts after the target’s deduplication window expires."
+        }
+      ],
+      "sourceTitle": "GitHub Agentic Workflows · v1.4.1 prerelease",
+      "sourceUrl": "https://github.com/github/gh-aw/releases/tag/v1.4.1",
+      "readingTitle": "Amazon Builders’ Library · Making retries safe with idempotent APIs",
+      "readingUrl": "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+      "readingSummary": "Explains using caller-supplied request IDs, recording them atomically with mutations, and handling late retries or key reuse with different parameters.",
+      "sources": [
+        {
+          "title": "GitHub Agentic Workflows · v1.4.1 prerelease (November 28)",
+          "url": "https://github.com/github/gh-aw/releases/tag/v1.4.1",
+          "note": "The release notes call out at-least-once application of queue effects as a breaking change in work-queue protocol v4."
+        },
+        {
+          "title": "GitHub Agentic Workflows · Work Queue Specification",
+          "url": "https://github.github.com/gh-aw/specs/work-queue-specification/#124-finish",
+          "note": "Explains why a stopped worker can leave an applied change without a recorded completion, allowing the next attempt to repeat it."
+        },
+        {
+          "title": "Amazon Builders’ Library · Making retries safe with idempotent APIs",
+          "url": "https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/",
+          "note": "Describes an implementation using a stable request identifier and an atomic state change. The deduplication window is part of the receiving API’s contract."
+        }
+      ],
+      "reviewSummary": "GitHub’s November 28 prerelease gives teams evaluating its v4 work queue a specific failure to test before upgrading. The behavior is documented for that queue version. For other runtimes, check their retry rules and the target API’s deduplication guarantees before choosing a recovery design.",
+      "reviewed": "2026-11-29",
+      "updated": "2026-11-29"
+    },
     {
       "title": "Test agent-facing API and tool changes with matched runs",
       "intro": "A change to a tool schema, error message or help text can change whether an agent completes a task. Give the same task to the same agent under two versions of that interface, and verify the result in the system the agent uses.",
