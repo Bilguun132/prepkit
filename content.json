@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-11-30T07:59:41+08:00",
+  "lastUpdated": "2026-12-01T08:01:30+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -4395,6 +4395,164 @@
         ],
         "verify": "Delete a synthetic account while delaying one store and replaying an old write. Restore a snapshot taken before deletion. Check the read cutoff, per-store receipts, and the absence of revived records after promotion."
       }
+    },
+    "recursive-dns-resolver": {
+      "intro": "Run validating recursive resolvers in regional pools. Cache answers and referrals near subscribers. Keep authoritative absence and temporary lookup failure as distinct states.",
+      "sections": [
+        {
+          "title": "Scope and interface",
+          "body": "Support recursive A and AAAA queries and CNAME chains for subscriber networks. Clients send standard DNS messages over UDP or TCP, with TCP available when a UDP response is truncated. Return records and their remaining time to live (TTL), authoritative absence, or a temporary failure. Authoritative servers own zone data. This resolver maintains disposable copies. Hosting zones, private zones and encrypted client transports are outside this exercise."
+        },
+        {
+          "title": "Hit and miss paths",
+          "body": "Advertise the same service address from multiple regions using BGP anycast. Direct traffic within a region to independent Unbound instances. On an eligible cache hit, build a response for that client with the remaining TTL. On a miss, use the closest applicable cached delegation. If there is none, start from known root-server addresses, then follow referrals until the authoritative zone answers. Follow aliases within a bounded request budget. Validate signed records and signed proofs of absence using the DNSSEC chain, and keep unsigned data distinct from validated data. A signed answer that fails validation returns a failure. Cache records and delegations with their own expiration times and validation metadata."
+        },
+        {
+          "title": "Cache keys and TTLs",
+          "body": "Within a resolution policy, key positive answers by normalized name, record type and class. Use elapsed time to count TTL down. If an answer arrives with a TTL of 120 seconds and is read 45 seconds later, its TTL is at most 75 seconds. Respect applicable signature validity limits on signed data. A confirmed NXDOMAIN applies across record types for the name proved nonexistent. NODATA applies only to the requested type at that name. For a cacheable negative answer, use the lower of the authoritative SOA record’s TTL and its minimum field. Cache resolution failures separately with a short backoff as required by RFC 9520. An exhausted lookup returns SERVFAIL, which says the resolver could not answer."
+        },
+        {
+          "title": "Fan-out, failure and capacity",
+          "body": "At two million client queries per second, a 97% warm-cache hit rate still leaves about 60,000 misses per second before coalescing. A cold miss can require several upstream queries. Coalesce identical in-flight misses within each resolver, limit concurrent work by zone, and apply deadlines and bounded retries across eligible authority servers. Prefetch hot entries near expiry when upstream capacity allows, preserving each original expiration until a new result arrives. Use a short failure cache to prevent each new client from immediately triggering the same failed resolution. Keep each region capable of taking additional traffic and gradually ramp traffic to cold caches. Anycast rerouting takes time and can interrupt TCP connections, so measure failover with clients in several networks."
+        },
+        {
+          "title": "Tradeoffs and verification",
+          "body": "Local caches limit latency and isolate regional failures, at the cost of duplicate warm-up and some extra upstream lookups. A shared cache introduces a network hop and needs to preserve the same TTL and validation metadata. Begin with local caches and measure the cost of repeat resolutions before sharing. With serving expired data out of scope, a prolonged authority outage ends in a temporary failure when no fresh answer remains. Load-test a hot name at expiry, a delegation outage, and regional withdrawal. Check remaining TTLs, upstream query counts, hit and miss latency, and distinct absence and failure codes. Mix DNSSEC-valid and validation-failing fixtures and check that the latter cannot become successful answers."
+        }
+      ],
+      "board": [
+        {
+          "title": "Answer from cache",
+          "steps": [
+            {
+              "name": "Subscriber resolver stub",
+              "detail": "Sends a standard DNS query for a public name."
+            },
+            {
+              "name": "Regional routing",
+              "detail": "Routes the shared address to an available site.",
+              "stackIds": [
+                "routing"
+              ]
+            },
+            {
+              "name": "Recursive resolver cache",
+              "detail": "Finds an eligible cached record or proof of absence.",
+              "stackIds": [
+                "recursor"
+              ]
+            },
+            {
+              "name": "Response",
+              "detail": "Returns the answer with its remaining TTL."
+            }
+          ]
+        },
+        {
+          "title": "Resolve a cache miss",
+          "steps": [
+            {
+              "name": "Recursive resolver",
+              "detail": "Coalesces identical lookups and finds the closest cached delegation.",
+              "stackIds": [
+                "recursor"
+              ]
+            },
+            {
+              "name": "DNS hierarchy",
+              "detail": "Supplies referrals and the authoritative record or proof of absence."
+            },
+            {
+              "name": "Validation and cache",
+              "detail": "Checks applicable DNSSEC proofs and stores validated or unsigned results with expiry.",
+              "stackIds": [
+                "recursor"
+              ]
+            },
+            {
+              "name": "Response",
+              "detail": "Replies to queued clients with the same resolution result."
+            }
+          ]
+        },
+        {
+          "title": "Handle an upstream outage",
+          "steps": [
+            {
+              "name": "Recursive resolver",
+              "detail": "Checks other eligible authorities within the lookup budget.",
+              "stackIds": [
+                "recursor"
+              ]
+            },
+            {
+              "name": "Resolution failure cache",
+              "detail": "Records a short failure backoff and suppresses duplicate upstream work.",
+              "stackIds": [
+                "failure-cache"
+              ]
+            },
+            {
+              "name": "Response",
+              "detail": "Returns SERVFAIL when no fresh answer is available."
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "recursor",
+          "name": "Unbound",
+          "role": "Recursive resolution, validation and cache.",
+          "reason": "Uses regional in-memory caches for records and delegations and implements DNSSEC validation and recursive lookup.",
+          "tradeoff": "Independent instances warm their caches separately. Monitor misses and upstream load during regional failover.",
+          "highlight": true
+        },
+        {
+          "id": "routing",
+          "name": "BGP anycast",
+          "role": "Regional routing for a shared resolver address.",
+          "reason": "Lets more than one region advertise the DNS service address and withdraw it when service is unhealthy.",
+          "tradeoff": "Routing follows network policy and convergence takes time. A route change can reset an in-flight TCP connection.",
+          "highlight": true
+        },
+        {
+          "id": "failure-cache",
+          "name": "DNS resolution failure caching (RFC 9520)",
+          "role": "Upstream failure backoff.",
+          "reason": "Temporarily suppresses outbound queries that match a cached resolution failure while preserving the distinction between failure and nonexistence.",
+          "tradeoff": "The backoff protects unhealthy upstreams but can briefly mask recovery. Set it within the RFC’s bounds and measure the effect.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Resolve public A and AAAA records, follow aliases, and validate signed zones for ISP subscribers.",
+        "constraints": "Two million peak queries/s, cache hit p95 below 10 ms at the resolver, and bounded retries and cache lifetimes.",
+        "outOfScope": "Hosting authoritative zones, private DNS and encrypted client transports.",
+        "entities": "DNS question, record set and expiry, delegation, signed proof of absence, resolution failure.",
+        "interfaces": [
+          {
+            "call": "DNS QUERY(name, type, class)",
+            "purpose": "Resolve a public name over UDP or TCP and return records or a DNS result code."
+          },
+          {
+            "call": "iterate(name, type, delegation)",
+            "purpose": "Follow referrals to the authority and validate the result before caching."
+          }
+        ],
+        "baseline": "Route clients to regional Unbound pools with BGP anycast. Check the local cache. On a miss, follow DNS referrals and validate the result before storing it with the applicable TTL.",
+        "deepDives": [
+          {
+            "question": "Does every unsuccessful lookup belong in the same cache?",
+            "response": "A confirmed NXDOMAIN applies to the absent name across record types. NODATA applies to an existing name and a missing type. A timeout or validation failure gets a temporary failure entry and returns SERVFAIL."
+          },
+          {
+            "question": "What happens when a hot name expires while its authority is down?",
+            "response": "Join matching misses onto one lookup per resolver. Bound upstream concurrency and use a short failure cache after retries are exhausted. Serve fresh cached results while eligible and return a temporary failure for unresolved names."
+          }
+        ],
+        "verify": "Expire a hot record under load, stop its authority, and then restore it. Measure upstream traffic, remaining TTLs, recovery lag, and correct distinctions between NXDOMAIN, NODATA and SERVFAIL."
+      }
     }
   },
   "systems": [
@@ -4863,48 +5021,104 @@
         "Show how a warehouse replay, late write, or old snapshot interacts with the delete marker.",
         "Explain how you find every in-scope store and what counts as verified completion."
       ]
+    },
+    {
+      "id": "recursive-dns-resolver",
+      "title": "Design a recursive DNS resolver",
+      "topic": "DNS caching and upstream failures",
+      "tag": "Advanced",
+      "scenario": "Design an ISP’s regional DNS resolver for public internet names. It must answer subscribers’ address queries, validate DNSSEC on signed zones, and support two million queries per second at peak across all regions. Target p95 under 10 ms for cache hits, measured at the resolver. Explain how you distinguish a missing name from a timed-out authority and keep a hot name from overwhelming its authoritative servers when cached records expire.",
+      "guide": [
+        "Clarify who can query the resolver, which records to serve, and what the latency target measures.",
+        "Trace a cache miss for an address record from the client through a cached delegation or the DNS hierarchy.",
+        "Explain which results can be reused, how long they remain valid, and which ones apply only to a specific record type.",
+        "Discuss one regional failure and a popular zone that stops responding. How do you bound retries and upstream load?"
+      ]
     }
   ],
   "trend": {
-    "title": "Bind remembered tool approvals to the configuration that runs",
-    "intro": "Deep Agents Code 0.2.16 changed how it remembers approvals for Model Context Protocol (MCP) servers. It binds the approval to the configuration after variable substitution. For teams building an agent runtime, the same pattern helps keep an approval tied to the tool launch the reviewer actually saw.",
+    "title": "Keep agent evaluations runnable outside a hosted dashboard",
+    "intro": "OpenAI’s migration guide records the November 30 shutdown of its Evals API and dashboard. Keep the inputs and grading rules for release-critical evaluations in a form your team can run elsewhere. A historical pass rate alone cannot tell you which cases still pass after migration.",
     "points": [
       {
-        "title": "Resolve launch settings before reviewing",
-        "text": "Build the effective configuration before showing the approval. Include the destination or local command, its scope, and relevant permissions. Mask secrets and use credential references or versions when those affect the approval."
+        "title": "Preserve the test and its expected outcome",
+        "text": "Version representative inputs, the prompt and tool configuration, expected outcomes, grader definitions, and per-case results. Keep sensitive samples in a restricted artifact store with versioned references. If an old dashboard is already unavailable, start with saved CI artifacts or rebuild a few cases you can score by hand."
       },
       {
-        "title": "Bind reuse to the reviewed configuration",
-        "text": "Key the saved decision to the project, server, and a fingerprint of the reviewed launch settings. Before connecting, compare against what will run. Ask for a new decision when the effective settings change, and start the connection with the configuration you checked."
+        "title": "Check a small baseline in the new runner",
+        "text": "Recreate a few known passes and failures first. Keep the case IDs and model settings fixed where available. Compare results case by case and inspect grader disagreements before moving the release gate. Record any missing model snapshots, traces or grader settings."
       },
       {
-        "title": "Test with two harmless configurations",
-        "text": "Use two mock tool endpoints in a test workspace. Approve one, then switch the fixture to the second and verify that the old decision no longer applies. Check that unresolved configuration starts no connection and that logs keep credentials masked."
+        "title": "Keep rescoring and rerunning distinct",
+        "text": "Rescore stored outputs to see whether a new grader interprets the same behavior differently. Rerun the agent to test the current model and tools. If the old inputs, outputs or model are unavailable, establish a new baseline and mark where the historical comparison breaks."
       }
     ],
-    "sourceTitle": "LangChain · Deep Agents Code 0.2.16 release",
-    "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code%3D%3D0.2.16",
-    "readingTitle": "LangChain · MCP tools in Deep Agents Code",
-    "readingUrl": "https://docs.langchain.com/oss/deepagents/code/mcp-tools",
-    "readingSummary": "Describes project-level MCP trust, saved approvals tied to a server configuration fingerprint, and when changed settings require a fresh decision.",
+    "sourceTitle": "OpenAI · Evals retirement and scope",
+    "sourceUrl": "https://developers.openai.com/api/docs/deprecations",
+    "readingTitle": "OpenAI · Migrate from Evals",
+    "readingUrl": "https://developers.openai.com/api/docs/guides/evals",
+    "readingSummary": "Shows how to recover saved cases and graders, translate a small suite, and compare individual results with prior outputs or hand-scored expectations.",
     "sources": [
       {
-        "title": "LangChain · Deep Agents Code 0.2.16 release (November 28)",
-        "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code%3D%3D0.2.16",
-        "note": "The release binds saved approvals to launch values after interpolation and shows resolved values during review."
+        "title": "OpenAI · API deprecations",
+        "url": "https://developers.openai.com/api/docs/deprecations",
+        "note": "Lists November 30, 2026 for the Evals API and dashboard, Datasets, prompt optimizer, and graders for evaluation workflows."
       },
       {
-        "title": "LangChain · MCP tools in Deep Agents Code",
-        "url": "https://docs.langchain.com/oss/deepagents/code/mcp-tools",
-        "note": "Documents the project and server scope of saved approvals and how configuration changes affect them."
+        "title": "OpenAI · Migrate from Evals",
+        "url": "https://developers.openai.com/api/docs/guides/evals",
+        "note": "Documents the shutdown and illustrates how to reconstruct test cases and assert their expected behavior in another runner."
+      },
+      {
+        "title": "UK AI Security Institute · Inspect tasks",
+        "url": "https://inspect.aisi.org.uk/tasks",
+        "note": "Shows an evaluation format with an explicit version, dataset, solver, and scorer. Porting to it still requires matching the behavior of the original checks."
       }
     ],
-    "reviewSummary": "The November 28 release adds a specific way to scope remembered approvals when tool settings are resolved at launch. It documents one runtime’s behavior. Other runtimes need their own tests for when permissions, configuration, or connection settings change.",
-    "reviewed": "2026-11-30",
-    "updated": "2026-11-30"
+    "reviewSummary": "The December 1 review confirmed the November 30 Evals shutdown in the API deprecation table and migration guide. Teams depending on hosted workflows need to retain the artifacts required to reconstruct their checks. Alternate runners can reproduce a test’s structure. Score comparability still depends on the saved inputs and grading behavior.",
+    "reviewed": "2026-12-01",
+    "updated": "2026-12-01"
   },
-  "featuredSystemId": "account-data-deletion",
+  "featuredSystemId": "recursive-dns-resolver",
   "trendHistory": [
+    {
+      "title": "Bind remembered tool approvals to the configuration that runs",
+      "intro": "Deep Agents Code 0.2.16 changed how it remembers approvals for Model Context Protocol (MCP) servers. It binds the approval to the configuration after variable substitution. For teams building an agent runtime, the same pattern helps keep an approval tied to the tool launch the reviewer actually saw.",
+      "points": [
+        {
+          "title": "Resolve launch settings before reviewing",
+          "text": "Build the effective configuration before showing the approval. Include the destination or local command, its scope, and relevant permissions. Mask secrets and use credential references or versions when those affect the approval."
+        },
+        {
+          "title": "Bind reuse to the reviewed configuration",
+          "text": "Key the saved decision to the project, server, and a fingerprint of the reviewed launch settings. Before connecting, compare against what will run. Ask for a new decision when the effective settings change, and start the connection with the configuration you checked."
+        },
+        {
+          "title": "Test with two harmless configurations",
+          "text": "Use two mock tool endpoints in a test workspace. Approve one, then switch the fixture to the second and verify that the old decision no longer applies. Check that unresolved configuration starts no connection and that logs keep credentials masked."
+        }
+      ],
+      "sourceTitle": "LangChain · Deep Agents Code 0.2.16 release",
+      "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code%3D%3D0.2.16",
+      "readingTitle": "LangChain · MCP tools in Deep Agents Code",
+      "readingUrl": "https://docs.langchain.com/oss/deepagents/code/mcp-tools",
+      "readingSummary": "Describes project-level MCP trust, saved approvals tied to a server configuration fingerprint, and when changed settings require a fresh decision.",
+      "sources": [
+        {
+          "title": "LangChain · Deep Agents Code 0.2.16 release (November 28)",
+          "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code%3D%3D0.2.16",
+          "note": "The release binds saved approvals to launch values after interpolation and shows resolved values during review."
+        },
+        {
+          "title": "LangChain · MCP tools in Deep Agents Code",
+          "url": "https://docs.langchain.com/oss/deepagents/code/mcp-tools",
+          "note": "Documents the project and server scope of saved approvals and how configuration changes affect them."
+        }
+      ],
+      "reviewSummary": "The November 28 release adds a specific way to scope remembered approvals when tool settings are resolved at launch. It documents one runtime’s behavior. Other runtimes need their own tests for when permissions, configuration, or connection settings change.",
+      "reviewed": "2026-11-30",
+      "updated": "2026-11-30"
+    },
     {
       "title": "Make agent workflow actions safe to retry",
       "intro": "GitHub Agentic Workflows’ November 28 prerelease describes a work queue that can rerun a job if it stops after applying a change but before recording completion. A workflow that creates a record or posts an update needs a way to recognize that the same operation already succeeded.",

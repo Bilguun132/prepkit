@@ -2437,47 +2437,69 @@
     {
       "id": "heaps",
       "title": "Heaps and top K",
-      "subtitle": "Keep the most useful candidate at the root.",
-      "summary": "A heap gives fast access to the smallest or largest priority while keeping updates logarithmic.",
+      "subtitle": "Keep the next item you need at the root.",
+      "summary": "A min-heap keeps its smallest item at index 0. Use it to pick the next smallest item or to track the weakest item among the best K.",
       "principles": [
-        "Use a min-heap of size k to retain the k largest values.",
-        "A max-heap can repeatedly return the next highest priority.",
-        "State what the root represents before choosing heap type."
+        "A heap guarantees order between parents and children. Only the root is guaranteed to be the smallest in a min-heap.",
+        "For the K largest values or scores, keep at most K entries in a min-heap. The root is the weakest retained entry.",
+        "For sorted merging, keep each list’s first unmerged node in the heap. After taking a node, add its successor from that same list."
       ],
       "conceptFrames": {
         "items": [
-          4,
-          1,
+          2,
+          5,
           7,
-          3,
-          8
+          1
         ],
         "frames": [
           {
             "active": [
+              0,
+              1,
+              2
+            ],
+            "state": "Heap array: [2, 5, 7]",
+            "caption": "Root 2 has children 5 and 7. The tiles identify values. The state below shows their current heap positions."
+          },
+          {
+            "active": [
+              3,
+              1
+            ],
+            "state": "Before sifting: [2, 5, 7, 1]",
+            "caption": "Append 1. At index 3 its parent is 5, which is larger."
+          },
+          {
+            "active": [
+              3,
               0
             ],
-            "caption": "Observe the current state: 1.",
-            "state": 1
+            "state": "After first swap: [2, 1, 7, 5]",
+            "caption": "Swap 1 and 5, then compare 1 with its new parent, 2."
+          },
+          {
+            "active": [
+              3,
+              0
+            ],
+            "state": "After insertion: [1, 2, 7, 5]",
+            "caption": "Swap 1 and 2. The smallest value is at the root."
+          },
+          {
+            "active": [
+              3,
+              1
+            ],
+            "state": "After removing root 1: [5, 2, 7]",
+            "caption": "Move the last item, 5, to the vacant root. Its smaller child is 2."
           },
           {
             "active": [
               0,
               1
             ],
-            "caption": "Apply the pattern and update the stored state: 3.",
-            "state": 3
-          },
-          {
-            "active": [
-              0,
-              1,
-              2,
-              3,
-              4
-            ],
-            "caption": "The invariant leads to the result: 8.",
-            "state": 8
+            "state": "After sifting down: [2, 5, 7]",
+            "caption": "Swap 5 with 2. The heap rule holds again and the removed item was 1."
           }
         ]
       },
@@ -2488,38 +2510,60 @@
           "number": 347,
           "url": "https://leetcode.com/problems/top-k-frequent-elements/",
           "prompt": "Return the k most frequent values.",
-          "why": "Count frequencies, then keep the best k candidates with a heap or buckets.",
+          "why": "Count each value first. Then rank the distinct values by their frequencies using a min-heap of at most K entries.",
           "visual": {
             "items": [
-              4,
-              1,
-              7,
-              3,
-              8
+              "7 · 1 time",
+              "6 · 3 times",
+              "4 · 4 times"
             ],
             "frames": [
               {
                 "active": [
-                  0
-                ],
-                "caption": "Identify the state relevant to Top K Frequent Elements.",
-                "state": 1
-              },
-              {
-                "active": [
-                  1
-                ],
-                "caption": "Count frequencies, then keep the best k candidates with a heap or buckets.",
-                "state": 3
-              },
-              {
-                "active": [
+                  0,
+                  1,
                   2
                 ],
-                "caption": "Apply the same invariant to complete Top K Frequent Elements.",
-                "state": 8
+                "state": "Counts: 7→1, 6→3, 4→4. Heap: []",
+                "caption": "Count all occurrences before deciding which values to keep. Each heap entry puts the count first."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "Heap: [(1, 7)]",
+                "caption": "Add the first distinct value, 7. Its count is 1."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Heap: [(1, 7), (3, 6)]",
+                "caption": "Add value 6. The heap now has two items and the root represents a frequency of 1."
+              },
+              {
+                "active": [
+                  0,
+                  2
+                ],
+                "state": "Heap: [(3, 6), (4, 4)]. Result: [4, 6]",
+                "caption": "Value 4 has count 4, so replace the root. Return the two values, in any order."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Values [7, 6, 4, 6, 4, 6, 4, 4], K = 2.",
+            "output": "[4, 6], in either order. Value 4 appears four times and value 6 appears three times.",
+            "steps": [
+              "Count occurrences in a map: 7 appears once, 6 three times, and 4 four times.",
+              "Store (count, value) pairs. Add (1, 7) and (3, 6) to fill the heap.",
+              "Compare the count of 4 with the root’s count. Four beats one, so replace (1, 7) with (4, 4).",
+              "Return the values attached to the two retained counts. The problem accepts either order."
+            ],
+            "whyItWorks": "After each distinct value is considered, the heap holds up to K of the highest counts seen. Once full, a candidate can enter the best K only by beating the smallest retained count. This example has no tie for the final spot.",
+            "cost": "Expected O(n + m log(K + 1)) time for n input values and m distinct values, using a hash map for counts. The count map and heap use O(m + K) extra space.",
+            "pitfall": "Give the heap the frequency as its first comparison field. Using the value as its priority would solve a different problem."
           }
         },
         {
@@ -2528,11 +2572,12 @@
           "number": 215,
           "url": "https://leetcode.com/problems/kth-largest-element-in-an-array/",
           "prompt": "Find the kth largest value without fully sorting.",
-          "why": "Maintain a min-heap of size k; its root is the kth largest seen.",
+          "why": "Keep K values in a min-heap. The root is the smallest of the K largest seen, which makes it the Kth largest.",
           "visual": {
             "items": [
               4,
               1,
+              7,
               7,
               3,
               8
@@ -2542,24 +2587,58 @@
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Kth Largest Element in an Array.",
-                "state": 1
+                "state": "Heap: [4]",
+                "caption": "Add the first item. The heap has room for up to three."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "Maintain a min-heap of size k; its root is the kth largest seen.",
-                "state": 3
+                "state": "Heap: [1, 4]",
+                "caption": "Add 1 and move it above 4, so 1 is now the root."
               },
               {
                 "active": [
                   2
                 ],
-                "caption": "Apply the same invariant to complete Kth Largest Element in an Array.",
-                "state": 8
+                "state": "Heap: [1, 4, 7]",
+                "caption": "Add the first 7 to fill the heap. The weakest retained value is 1."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "Heap: [4, 7, 7]",
+                "caption": "The second 7 beats 1. Keep both copies and evict the old root."
+              },
+              {
+                "active": [
+                  4
+                ],
+                "state": "Heap: [4, 7, 7]",
+                "caption": "The next value is 3. It cannot beat the weakest retained item."
+              },
+              {
+                "active": [
+                  5
+                ],
+                "state": "Heap: [7, 7, 8]. Result: 7",
+                "caption": "Replace 4 with 8 and restore the heap rule. The root gives the third-largest item."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Values [4, 1, 7, 7, 3, 8], K = 3.",
+            "output": "7. The three largest items are 8, 7, and 7.",
+            "steps": [
+              "Add 4, 1, and 7 to fill the heap. The root is 1.",
+              "Read the second 7. It beats 1, so replace the root. The kept items are 4, 7, and 7.",
+              "Read 3. It is below the new root 4, so skip it.",
+              "Read 8 and replace 4. The retained items are 7, 7, and 8. Return the root, 7."
+            ],
+            "whyItWorks": "Once the heap fills, every item outside it is no larger than its root. An item that beats the root replaces it and restores the K best items. The root is therefore ranked Kth after all items arrive.",
+            "cost": "O(n log(K + 1)) time when processing n numbers with individual heap operations, and O(K) extra space.",
+            "pitfall": "Keep duplicates. This asks for the Kth item in sorted order, so both copies of 7 count."
           }
         },
         {
@@ -2568,41 +2647,119 @@
           "number": 23,
           "url": "https://leetcode.com/problems/merge-k-sorted-lists/",
           "prompt": "Merge multiple sorted linked lists efficiently.",
-          "why": "A min-heap stores the current head from each list; pop one and add its successor.",
+          "why": "Only the first unmerged node of each sorted list can supply the next result. A min-heap makes the smallest of those nodes easy to select.",
           "visual": {
             "items": [
-              4,
-              1,
-              7,
-              3,
-              8
+              "A · 1",
+              "A · 4",
+              "B · 1",
+              "B · 3",
+              "C · 2",
+              "C · 6"
             ],
             "frames": [
               {
                 "active": [
-                  0
+                  0,
+                  2,
+                  4
                 ],
-                "caption": "Identify the state relevant to Merge k Sorted Lists.",
-                "state": 1
+                "state": "Heads: [A1, B1, C2]. Output: []",
+                "caption": "Load one head per list. Heads are shown in order of priority in this display. A comes before B when their values tie."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Heads: [B1, C2, A4]. Output: [1]",
+                "caption": "Take A’s 1 and add A’s next node, 4."
+              },
+              {
+                "active": [
+                  2,
+                  3
+                ],
+                "state": "Heads: [C2, B3, A4]. Output: [1, 1]",
+                "caption": "Take B’s 1 and add B’s next node, 3."
+              },
+              {
+                "active": [
+                  4,
+                  5
+                ],
+                "state": "Heads: [B3, A4, C6]. Output: [1, 1, 2]",
+                "caption": "Take C’s 2 and add C’s next node, 6."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "Heads: [A4, C6]. Output: [1, 1, 2, 3]",
+                "caption": "Take B’s 3. List B has no more nodes."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "A min-heap stores the current head from each list; pop one and add its successor.",
-                "state": 3
+                "state": "Heads: [C6]. Output: [1, 1, 2, 3, 4]",
+                "caption": "Take A’s 4. List A is now exhausted."
               },
               {
                 "active": [
-                  2
+                  5
                 ],
-                "caption": "Apply the same invariant to complete Merge k Sorted Lists.",
-                "state": 8
+                "state": "Heads: []. Output: [1, 1, 2, 3, 4, 6]",
+                "caption": "Take C’s 6. The heap is empty, so return the merged list."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Three sorted lists: A: 1→4, B: 1→3, C: 2→6.",
+            "output": "1→1→2→3→4→6.",
+            "steps": [
+              "Put the first node of each nonempty list into the heap. Use (value, list ID, node) so equal values are ordered by list ID.",
+              "Pop A’s 1, append it, and add A’s 4. Pop B’s 1 and add B’s 3.",
+              "Pop C’s 2 and add C’s 6. The head candidates are now B’s 3, A’s 4, and C’s 6.",
+              "Pop each of 3, 4, and 6 in order. Those lists are exhausted, so add no successors. The output is complete when the heap empties."
+            ],
+            "whyItWorks": "The first remaining node is the smallest remaining node in its own list. The smallest of all such heads must therefore be the smallest item that has not been emitted.",
+            "cost": "O(K + N log(K + 1)) time for K lists and N total nodes if their initial heads are heapified. The heap holds at most K entries and takes O(K) extra space.",
+            "pitfall": "In Python, use a comparable list ID to break ties instead of letting heapq compare two ListNode objects. Save a popped node’s successor before changing links and skip empty lists."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Imagine you can keep three interview scores. Once you have three, a new score only needs to beat the lowest one on your list. A min-heap keeps that lowest retained score easy to find. The same structure can also choose the next smallest value across several sorted lists.",
+        "terms": [
+          {
+            "term": "Priority",
+            "definition": "The value you compare. It could be an item’s numeric value, how often it appears, or a task’s due time."
+          },
+          {
+            "term": "Min-heap",
+            "definition": "A binary tree filled level by level in which each parent is no larger than its children. Python’s heapq stores it in a list."
+          },
+          {
+            "term": "Root",
+            "definition": "The first item in the list, at index zero, which is the smallest in a min-heap. You can inspect it without removing it."
+          },
+          {
+            "term": "Sift up or down",
+            "definition": "Move a changed item along parent-child links until the heap rule holds again."
+          }
+        ],
+        "steps": [
+          "Decide what belongs at the root. For a fixed-size heap of the K highest scores, put the weakest retained score at the root. For a sorted merge, put the smallest available head there.",
+          "To insert a value, append it at the end and swap it with its parent while it is smaller. An item moves through at most the height of the tree.",
+          "To remove the minimum, save the root and move the last value to the root slot. If any children are smaller, swap with the smaller child and continue downward.",
+          "For a Top K scan, fill the heap to K. Replace the root only when a new candidate beats it. In Python, use heap[0] to inspect the root and heapq.heapreplace after the comparison."
+        ],
+        "check": {
+          "question": "Your min-heap holds the three largest scores seen so far: [4, 9, 6]. What happens when 7 arrives? Which score is third-largest now?",
+          "answer": "Replace 4, the smallest retained score, with 7. The three kept scores are 6, 7, and 9. The min-heap root is now 6, so the third-largest score is 6."
+        }
+      }
     },
     {
       "id": "backtracking",
@@ -6094,5 +6251,5 @@
       }
     }
   ],
-  "featuredTopicId": "graphs"
+  "featuredTopicId": "heaps"
 }
