@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-01T08:01:30+08:00",
+  "lastUpdated": "2026-12-02T08:01:48+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -4553,6 +4553,176 @@
         ],
         "verify": "Expire a hot record under load, stop its authority, and then restore it. Measure upstream traffic, remaining TTLs, recovery lag, and correct distinctions between NXDOMAIN, NODATA and SERVFAIL."
       }
+    },
+    "change-data-capture": {
+      "intro": "Take an exported PostgreSQL snapshot paired with a logical replication slot. Store the initial snapshot in object storage, publish changes to a replayable log, then let each consumer load the snapshot and catch up using a manifest.",
+      "sections": [
+        {
+          "title": "Scope and records",
+          "body": "Start with one source database and tables with immutable primary keys. Coordinate schema changes with consumers before emitting the new format. Publish committed inserts, updates, and deletes. Provide replay and ordering per table and key. Applying whole transactions atomically across partitions or sinks is outside the baseline. A change carries source and generation, table, row key, operation, schema version, commit log position, and a stable position within the transaction. A snapshot manifest contains the generation, chunk keys and checksums, and the starting Kafka offset for each partition in its stream."
+        },
+        {
+          "title": "Snapshot and log handoff",
+          "body": "Create the logical replication slot with an exported snapshot. The slot gives a consistent start for the log. Snapshot workers import the same snapshot before reading any chunks. Once they have imported it, begin draining committed changes from the slot while the workers copy rows. Write immutable chunks to object storage and publish a ready manifest only after every chunk is durable and the stream start offsets are known. Consumers load the chunks into staging, then replay the matching generation from those offsets. A transaction that commits after the snapshot boundary is in the change stream. Reading tables and later sampling the current log offset independently can leave an uncovered interval."
+        },
+        {
+          "title": "Publish and checkpoint",
+          "body": "Decode the source write-ahead log and emit changes only for committed transactions. Publish changes with a key derived from source, table, and primary key. Keep one active publisher per source and preserve send order for each key. Acknowledge the source’s flush position only after the whole contiguous batch is durable in Kafka. A crash after publishing but before acknowledgement can cause a replay. A sink processes its partition in order and applies either a full upsert or a documented partial update. Persist the change and its source position together with an atomic version check. A repeated or older position has no effect. Retain delete markers and their positions over the replay window so older upserts cannot restore deleted rows."
+        },
+        {
+          "title": "Lag, backpressure, and rebuilds",
+          "body": "At a sustained 5,000 rows/s and 1 KB per change, 48 hours is about 864 GB of logical event data before replication and overhead. Keep enough broker space for replay and longer bootstrap jobs. Downstream consumer lag should not hold the source slot as long as Kafka can take new data. Broker trouble can leave the slot retaining WAL on the source. Track slot lag and disk headroom, define a retention ceiling, and mark the stream as requiring a fresh snapshot if that ceiling invalidates the slot. After source failover, verify a synchronized valid slot and source lineage before resuming. If the snapshot is lost mid-copy or a consumer’s start offsets expire, start a fresh generation and keep the incomplete copy out of service."
+        },
+        {
+          "title": "Verification and tradeoffs",
+          "body": "Log-based capture avoids periodic scans for changes, while the initial consistent scan still consumes I/O and can hold back vacuum. Limit its concurrency and duration and measure source database load. Test writes committed before, during, and after snapshot creation. Crash the publisher after broker acknowledgement and crash the sink before saving its consumer offset. Pause fixture writes at a known commit boundary and compare the caught-up dataset with the source and verify that duplicate deliveries cannot regress a row or recreate a deletion. Monitor commit-to-stream latency, retained WAL, manifest age, and per-consumer replay lag."
+        }
+      ],
+      "board": [
+        {
+          "title": "Create a consistent starting copy",
+          "steps": [
+            {
+              "name": "Capture coordinator",
+              "detail": "Starts a generation and records its initial log offsets.",
+              "stackIds": [
+                "broker"
+              ]
+            },
+            {
+              "name": "Source database",
+              "detail": "Creates a logical slot and exports its aligned snapshot.",
+              "stackIds": [
+                "source"
+              ]
+            },
+            {
+              "name": "Snapshot workers",
+              "detail": "Import the snapshot and write immutable row chunks.",
+              "stackIds": [
+                "snapshot-store"
+              ]
+            },
+            {
+              "name": "Snapshot manifest",
+              "detail": "Publishes complete chunk references and replay offsets.",
+              "stackIds": [
+                "snapshot-store"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Stream a committed update",
+          "steps": [
+            {
+              "name": "Source database",
+              "detail": "Commits an update into its write-ahead log.",
+              "stackIds": [
+                "source"
+              ]
+            },
+            {
+              "name": "Logical decoder",
+              "detail": "Builds a row event with the source position and row key.",
+              "stackIds": [
+                "source"
+              ]
+            },
+            {
+              "name": "Change log",
+              "detail": "Durably appends the event to the key’s partition.",
+              "stackIds": [
+                "broker"
+              ]
+            },
+            {
+              "name": "Capture coordinator",
+              "detail": "Acknowledges the contiguous durable position to the source."
+            }
+          ]
+        },
+        {
+          "title": "Catch up a destination",
+          "steps": [
+            {
+              "name": "Destination consumer",
+              "detail": "Loads only a complete generation’s snapshot.",
+              "stackIds": [
+                "snapshot-store"
+              ]
+            },
+            {
+              "name": "Change log",
+              "detail": "Replays from that generation’s recorded offsets.",
+              "stackIds": [
+                "broker"
+              ]
+            },
+            {
+              "name": "Destination store",
+              "detail": "Applies newer source positions and ignores repeats."
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "source",
+          "name": "PostgreSQL logical decoding",
+          "role": "Authoritative commits and snapshot boundary.",
+          "reason": "A logical replication slot supplies an exported snapshot and the corresponding continuation of the write-ahead log.",
+          "tradeoff": "A stalled consumer can retain WAL on the primary. Backpressure and source failover must preserve a valid slot or cause a rebuild.",
+          "highlight": true
+        },
+        {
+          "id": "snapshot-store",
+          "name": "Amazon S3",
+          "role": "Bulk copy and ready manifest.",
+          "reason": "Use immutable keys and publish the manifest after all chunks are durable. Successful object writes are readable immediately.",
+          "tradeoff": "A set of object writes is not one transaction. A complete manifest is the boundary for consumers, and failed generations can leave orphan chunks."
+        },
+        {
+          "id": "broker",
+          "name": "Apache Kafka",
+          "role": "Durable replay and per-key parallelism.",
+          "reason": "A key maps to a partition with ordered offsets. Use replication and required in-sync acknowledgements to protect the capture checkpoint.",
+          "tradeoff": "Partitions do not give one global order, and producer idempotence does not cover a separate source checkpoint after a restart.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Copy selected tables while writes continue, then publish and replay committed row changes.",
+        "constraints": "5,000 changed rows/s at peak, five-second commit-to-stream p95 under normal load, 48 hours of replay, and source order per row key.",
+        "outOfScope": "Bidirectional replication and atomic application across all downstream partitions or sinks.",
+        "entities": "Source table and row key, write-ahead log position, snapshot generation and manifest, change event, sink checkpoint.",
+        "interfaces": [
+          {
+            "call": "POST /captures",
+            "purpose": "Start capture for the selected source tables."
+          },
+          {
+            "call": "GET /captures/{id}/bootstrap",
+            "purpose": "Return the committed snapshot manifest and matching stream offsets when ready."
+          },
+          {
+            "call": "consume(partition, offset)",
+            "purpose": "Replay changes and resume from the destination’s checkpoint."
+          }
+        ],
+        "baseline": "Create a PostgreSQL logical slot and its aligned snapshot. Copy that view to object storage while streaming committed row changes to Kafka. Consumers load the complete snapshot and then replay the matching log.",
+        "deepDives": [
+          {
+            "question": "A row changes while the snapshot is copying. How do you avoid a gap?",
+            "response": "Import the snapshot exported by the slot for every copy worker. Changes outside that snapshot arrive through the corresponding log. Publish the exact starting offsets with the completed snapshot so a destination can apply both in order."
+          },
+          {
+            "question": "What if the worker dies immediately after Kafka accepts a write?",
+            "response": "The source position may not have been acknowledged, so the same change can be delivered again. Treat the source position as part of the destination write. Skip repeated positions and keep delete markers long enough to reject older upserts."
+          }
+        ],
+        "verify": "Write test rows around the snapshot boundary, kill capture after Kafka acknowledgement, and restart the destination mid-apply. Verify that every committed change is represented and no row version regresses."
+      }
     }
   },
   "systems": [
@@ -5034,53 +5204,109 @@
         "Explain which results can be reused, how long they remain valid, and which ones apply only to a specific record type.",
         "Discuss one regional failure and a popular zone that stops responding. How do you bound retries and upstream load?"
       ]
+    },
+    {
+      "id": "change-data-capture",
+      "title": "Design a change data capture service",
+      "topic": "Consistent snapshots and change streams",
+      "tag": "Advanced",
+      "scenario": "Build a service that copies selected PostgreSQL tables to analytics consumers and then streams inserts, updates, and deletes. The source must keep taking writes while the initial copy runs. Plan for 5,000 changed rows per second at peak, a five-second commit-to-stream p95 under normal load, and at least 48 hours of replay. Consumers may receive a change more than once, but changes to the same key must be applied in source order.",
+      "guide": [
+        "Clarify the initial copy, replay window, and ordering guarantees a consumer needs.",
+        "Walk through an update that commits while the initial snapshot is being copied.",
+        "Explain the source checkpoint, Kafka offset, and sink checkpoint. What does each one acknowledge?",
+        "Describe how the system handles a stalled sink, an expired offset, and source failover."
+      ]
     }
   ],
   "trend": {
-    "title": "Keep agent evaluations runnable outside a hosted dashboard",
-    "intro": "OpenAI’s migration guide records the November 30 shutdown of its Evals API and dashboard. Keep the inputs and grading rules for release-critical evaluations in a form your team can run elsewhere. A historical pass rate alone cannot tell you which cases still pass after migration.",
+    "title": "Measure agent cost per successful task",
+    "intro": "AWS’s December 1 AgentCore announcement adds preview cost estimates at session, trace, and span level. That makes it easier to see which model call, tool, or retry drove a costly run. Connect those estimates to whether the user’s task actually succeeded before deciding where to optimize.",
     "points": [
       {
-        "title": "Preserve the test and its expected outcome",
-        "text": "Version representative inputs, the prompt and tool configuration, expected outcomes, grader definitions, and per-case results. Keep sensitive samples in a restricted artifact store with versioned references. If an old dashboard is already unavailable, start with saved CI artifacts or rebuild a few cases you can score by hand."
+        "title": "Count the whole task",
+        "text": "Group all attempts and fallbacks under one task ID and record the final outcome. Divide the total cost of all attempts in a comparable workload by the number of completed successes. Track the success rate and latency alongside this number so a cheaper but less reliable version stays visible."
       },
       {
-        "title": "Check a small baseline in the new runner",
-        "text": "Recreate a few known passes and failures first. Keep the case IDs and model settings fixed where available. Compare results case by case and inspect grader disagreements before moving the release gate. Record any missing model snapshots, traces or grader settings."
+        "title": "Break down expensive runs",
+        "text": "Inspect costly traces and separate model calls, compute, and tool costs. A smaller model can be cheaper per call and still cost more per completed task if it retries more often. Compare variants on the same task mix and check changes in outcome quality."
       },
       {
-        "title": "Keep rescoring and rerunning distinct",
-        "text": "Rescore stored outputs to see whether a new grader interprets the same behavior differently. Rerun the agent to test the current model and tools. If the old inputs, outputs or model are unavailable, establish a new baseline and mark where the historical comparison breaks."
+        "title": "Track which costs are missing",
+        "text": "Check telemetry coverage before comparing two versions. Mark unknown cost as missing. Add estimates for out-of-band tools they both use and reconcile overall spend with billing data. AWS’s feature uses public rates and excludes some charges at launch, including external model costs."
       }
     ],
-    "sourceTitle": "OpenAI · Evals retirement and scope",
-    "sourceUrl": "https://developers.openai.com/api/docs/deprecations",
-    "readingTitle": "OpenAI · Migrate from Evals",
-    "readingUrl": "https://developers.openai.com/api/docs/guides/evals",
-    "readingSummary": "Shows how to recover saved cases and graders, translate a small suite, and compare individual results with prior outputs or hand-scored expectations.",
+    "sourceTitle": "AWS · AgentCore cost visibility announcement",
+    "sourceUrl": "https://aws.amazon.com/about-aws/whats-new/2026/12/agentcore-agent-fleet-cost-visibility/",
+    "readingTitle": "AWS · AgentCore cost observability FAQ",
+    "readingUrl": "https://aws.amazon.com/bedrock/agentcore/faqs/",
+    "readingSummary": "Describes how cost estimates are attached to spans, which services they cover, and why public-rate estimates differ from the invoice.",
     "sources": [
       {
-        "title": "OpenAI · API deprecations",
-        "url": "https://developers.openai.com/api/docs/deprecations",
-        "note": "Lists November 30, 2026 for the Evals API and dashboard, Datasets, prompt optimizer, and graders for evaluation workflows."
+        "title": "AWS · AgentCore cost visibility (December 1)",
+        "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/agentcore-agent-fleet-cost-visibility/",
+        "note": "Announces preview visibility across agents, sessions, traces, and spans in supported regions."
       },
       {
-        "title": "OpenAI · Migrate from Evals",
-        "url": "https://developers.openai.com/api/docs/guides/evals",
-        "note": "Documents the shutdown and illustrates how to reconstruct test cases and assert their expected behavior in another runner."
+        "title": "AWS · AgentCore cost observability FAQ",
+        "url": "https://aws.amazon.com/bedrock/agentcore/faqs/",
+        "note": "Explains cost per successful task, span pricing, and exclusions such as externally hosted models and some shared infrastructure costs."
       },
       {
-        "title": "UK AI Security Institute · Inspect tasks",
-        "url": "https://inspect.aisi.org.uk/tasks",
-        "note": "Shows an evaluation format with an explicit version, dataset, solver, and scorer. Porting to it still requires matching the behavior of the original checks."
+        "title": "AWS · AgentCore cost glossary",
+        "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/acv-glossary.html",
+        "note": "Defines the units of instrumentation and distinguishes unavailable values from zero cost."
       }
     ],
-    "reviewSummary": "The December 1 review confirmed the November 30 Evals shutdown in the API deprecation table and migration guide. Teams depending on hosted workflows need to retain the artifacts required to reconstruct their checks. Alternate runners can reproduce a test’s structure. Score comparability still depends on the saved inputs and grading behavior.",
-    "reviewed": "2026-12-01",
-    "updated": "2026-12-01"
+    "reviewSummary": "The December 1 AWS announcement adds a way to link step-level estimates to agent outcomes. The preview provides implementation guidance but no evidence that a given routing strategy reduces cost. Compare cost per successful task with equivalent workloads, coverage checks, and outcome metrics.",
+    "reviewed": "2026-12-02",
+    "updated": "2026-12-02"
   },
-  "featuredSystemId": "recursive-dns-resolver",
+  "featuredSystemId": "change-data-capture",
   "trendHistory": [
+    {
+      "title": "Keep agent evaluations runnable outside a hosted dashboard",
+      "intro": "OpenAI’s migration guide records the November 30 shutdown of its Evals API and dashboard. Keep the inputs and grading rules for release-critical evaluations in a form your team can run elsewhere. A historical pass rate alone cannot tell you which cases still pass after migration.",
+      "points": [
+        {
+          "title": "Preserve the test and its expected outcome",
+          "text": "Version representative inputs, the prompt and tool configuration, expected outcomes, grader definitions, and per-case results. Keep sensitive samples in a restricted artifact store with versioned references. If an old dashboard is already unavailable, start with saved CI artifacts or rebuild a few cases you can score by hand."
+        },
+        {
+          "title": "Check a small baseline in the new runner",
+          "text": "Recreate a few known passes and failures first. Keep the case IDs and model settings fixed where available. Compare results case by case and inspect grader disagreements before moving the release gate. Record any missing model snapshots, traces or grader settings."
+        },
+        {
+          "title": "Keep rescoring and rerunning distinct",
+          "text": "Rescore stored outputs to see whether a new grader interprets the same behavior differently. Rerun the agent to test the current model and tools. If the old inputs, outputs or model are unavailable, establish a new baseline and mark where the historical comparison breaks."
+        }
+      ],
+      "sourceTitle": "OpenAI · Evals retirement and scope",
+      "sourceUrl": "https://developers.openai.com/api/docs/deprecations",
+      "readingTitle": "OpenAI · Migrate from Evals",
+      "readingUrl": "https://developers.openai.com/api/docs/guides/evals",
+      "readingSummary": "Shows how to recover saved cases and graders, translate a small suite, and compare individual results with prior outputs or hand-scored expectations.",
+      "sources": [
+        {
+          "title": "OpenAI · API deprecations",
+          "url": "https://developers.openai.com/api/docs/deprecations",
+          "note": "Lists November 30, 2026 for the Evals API and dashboard, Datasets, prompt optimizer, and graders for evaluation workflows."
+        },
+        {
+          "title": "OpenAI · Migrate from Evals",
+          "url": "https://developers.openai.com/api/docs/guides/evals",
+          "note": "Documents the shutdown and illustrates how to reconstruct test cases and assert their expected behavior in another runner."
+        },
+        {
+          "title": "UK AI Security Institute · Inspect tasks",
+          "url": "https://inspect.aisi.org.uk/tasks",
+          "note": "Shows an evaluation format with an explicit version, dataset, solver, and scorer. Porting to it still requires matching the behavior of the original checks."
+        }
+      ],
+      "reviewSummary": "The December 1 review confirmed the November 30 Evals shutdown in the API deprecation table and migration guide. Teams depending on hosted workflows need to retain the artifacts required to reconstruct their checks. Alternate runners can reproduce a test’s structure. Score comparability still depends on the saved inputs and grading behavior.",
+      "reviewed": "2026-12-01",
+      "updated": "2026-12-01"
+    },
     {
       "title": "Bind remembered tool approvals to the configuration that runs",
       "intro": "Deep Agents Code 0.2.16 changed how it remembers approvals for Model Context Protocol (MCP) servers. It binds the approval to the configuration after variable substitution. For teams building an agent runtime, the same pattern helps keep an approval tied to the tool launch the reviewer actually saw.",

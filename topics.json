@@ -2764,45 +2764,95 @@
     {
       "id": "backtracking",
       "title": "Backtracking",
-      "subtitle": "Explore choices and undo each choice on return.",
-      "summary": "Backtracking builds a partial answer, explores valid continuations, then restores state to try another branch.",
+      "subtitle": "Make a choice, explore what follows, and undo it.",
+      "summary": "Backtracking explores a tree of choices. Keep a partial answer and restore it after exploring each branch.",
       "principles": [
-        "Define the choices available at each position.",
-        "Add a choice, recurse, then undo it.",
-        "Prune branches that cannot lead to a valid answer."
+        "State what your partial answer represents and what choices remain.",
+        "Make one choice, explore from it, and restore the state before trying the next choice.",
+        "Save a copy of a mutable path. Skip a branch only when no extension of it can be valid."
       ],
       "conceptFrames": {
         "items": [
-          "start",
-          "choose 1",
-          "choose 2",
-          "undo"
+          "Choose A",
+          "Choose B",
+          "Undo"
         ],
         "frames": [
+          {
+            "active": [],
+            "state": "Path: []. Results: []",
+            "caption": "Start at the first position. Both letters are available."
+          },
           {
             "active": [
               0
             ],
-            "caption": "Observe the current state: [].",
-            "state": "[]"
+            "state": "Path: [A]. Results: []",
+            "caption": "Choose A for the first position and recurse to fill the second."
           },
           {
             "active": [
-              0,
+              0
+            ],
+            "state": "Path: [A, A]. Save AA",
+            "caption": "Choose A again. The code is complete, so save it."
+          },
+          {
+            "active": [
+              2
+            ],
+            "state": "Path: [A]. Results: [AA]",
+            "caption": "Undo the second choice. The first A stays in place."
+          },
+          {
+            "active": [
               1
             ],
-            "caption": "Apply the pattern and update the stored state: [1].",
-            "state": "[1]"
+            "state": "Path: [A, B]. Save AB",
+            "caption": "Try B in the second position and save AB."
           },
           {
             "active": [
-              0,
-              1,
-              2,
-              3
+              2
             ],
-            "caption": "The invariant leads to the result: [2].",
-            "state": "[2]"
+            "state": "Path: [A]. Results: [AA, AB]",
+            "caption": "Undo B. There are no second-letter choices left in this branch."
+          },
+          {
+            "active": [
+              2
+            ],
+            "state": "Path: []. Results: [AA, AB]",
+            "caption": "Return to the first position and undo its A."
+          },
+          {
+            "active": [
+              1
+            ],
+            "state": "Path: [B]. Results: [AA, AB]",
+            "caption": "Choose B for the first position. Start the next branch."
+          },
+          {
+            "active": [
+              0
+            ],
+            "state": "Path: [B, A]. Save BA",
+            "caption": "Choose A as the second letter. Save BA."
+          },
+          {
+            "active": [
+              1,
+              2
+            ],
+            "state": "Path: [B]. Skip BB. Results: [AA, AB, BA]",
+            "caption": "Undo the second letter A. B is forbidden after B, so the last possible branch is skipped."
+          },
+          {
+            "active": [
+              2
+            ],
+            "state": "Path: []. Results: [AA, AB, BA]",
+            "caption": "Undo the first letter B. Both first-position branches have been explored and the path is empty again."
           }
         ]
       },
@@ -2813,37 +2863,71 @@
           "number": 78,
           "url": "https://leetcode.com/problems/subsets/",
           "prompt": "Generate every subset of distinct values.",
-          "why": "At each index, branch into include or exclude; each decision path is one subset.",
+          "why": "Make an include or exclude decision for each input position. At the end of those decisions, the path is one subset.",
           "visual": {
             "items": [
-              "start",
-              "choose 1",
-              "choose 2",
-              "undo"
+              2,
+              5
             ],
             "frames": [
+              {
+                "active": [],
+                "state": "Path: []. Next decision: 2",
+                "caption": "Make one decision per index. Try the include branch first."
+              },
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Subsets.",
-                "state": "[]"
+                "state": "Path: [2]. Next decision: 5",
+                "caption": "Keep 2. At the second index there are two more choices."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Path: [2, 5]. Save [2, 5]",
+                "caption": "Keep 5. All input positions have been decided."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "Path: [2]. Save [2]",
+                "caption": "Undo the inclusion of 5, then skip 5. That gives the second leaf."
+              },
+              {
+                "active": [],
+                "state": "Path: []. Skip 2. Next decision: 5",
+                "caption": "Return to the first index and undo the inclusion of 2. Explore the branch that skips 2."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "At each index, branch into include or exclude; each decision path is one subset.",
-                "state": "[1]"
+                "state": "Path: [5]. Save [5]",
+                "caption": "Keep 5 even though 2 was skipped."
               },
               {
-                "active": [
-                  2
-                ],
-                "caption": "Apply the same invariant to complete Subsets.",
-                "state": "[2]"
+                "active": [],
+                "state": "Path: []. Save []. Results: [[2, 5], [2], [5], []]",
+                "caption": "Undo the inclusion of 5, then skip it. Both values are now excluded."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Distinct values [2, 5].",
+            "output": "[[2, 5], [2], [5], []] in an accepted order.",
+            "steps": [
+              "Choose to include 2, and then include 5. Save [2, 5] after making both decisions.",
+              "Undo the inclusion of 5. Try excluding 5 while keeping 2. Save [2].",
+              "Undo the inclusion of 2, then try its exclude branch. Include 5 to save [5].",
+              "Undo the inclusion of 5. Excluding both values leaves an empty path, so save []."
+            ],
+            "whyItWorks": "Each subset says exactly which input positions it contains. The two branches at each position cover every such choice while a fixed index order prevents duplicates.",
+            "cost": "O(n × 2ⁿ) worst-case time including copying the subsets. Recursion and the current path use O(n) extra space beyond the returned answers.",
+            "pitfall": "The empty subset counts. Save a copy at each leaf, since later pops would change the path if you saved the same list each time."
           }
         },
         {
@@ -2852,37 +2936,74 @@
           "number": 46,
           "url": "https://leetcode.com/problems/permutations/",
           "prompt": "Generate every ordering of distinct values.",
-          "why": "Choose one unused value for the next position, then backtrack.",
+          "why": "Fill one output position at a time. Mark an item as used while it is on the path, and clear that mark when you undo the choice.",
           "visual": {
             "items": [
-              "start",
-              "choose 1",
-              "choose 2",
-              "undo"
+              4,
+              7
             ],
             "frames": [
+              {
+                "active": [],
+                "state": "Path: []. Used: {}",
+                "caption": "Either value can fill the first position."
+              },
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Permutations.",
-                "state": "[]"
+                "state": "Path: [4]. Used: {4}",
+                "caption": "Choose 4. Only 7 remains available in this call."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Path: [4, 7]. Save [4, 7]",
+                "caption": "Choose 7. Both positions are filled."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "Path: [4]. Used: {4}",
+                "caption": "Return and undo the choice of 7. No other value can finish the first branch."
+              },
+              {
+                "active": [],
+                "state": "Path: []. Used: {}",
+                "caption": "Return again and undo the choice of 4. Both values are now reusable."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "Choose one unused value for the next position, then backtrack.",
-                "state": "[1]"
+                "state": "Path: [7]. Used: {7}",
+                "caption": "Start the second branch with 7."
               },
               {
                 "active": [
-                  2
+                  1,
+                  0
                 ],
-                "caption": "Apply the same invariant to complete Permutations.",
-                "state": "[2]"
+                "state": "Path: [7, 4]. Results: [[4, 7], [7, 4]]",
+                "caption": "Complete the second answer by adding the available 4."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Distinct values [4, 7].",
+            "output": "[[4, 7], [7, 4]] in either order.",
+            "steps": [
+              "Start with no used items. Pick 4 for the first position and mark it used.",
+              "Only 7 is available for the second position. Mark it used and save [4, 7].",
+              "Undo 7 on return, then undo 4 when done with that first-position branch.",
+              "Pick 7 first this time. With 4 available again, choose it second and save [7, 4]."
+            ],
+            "whyItWorks": "A path never uses the same input position twice. At depth n, it therefore uses all n positions exactly once. Trying every unused position at each step generates every ordering.",
+            "cost": "O(n × n!) time, including copying all orderings. The path, used flags, and recursion use O(n) space beyond the returned answers.",
+            "pitfall": "Undo the used flag as well as the appended value. A flag left set can silently remove answers from a different branch."
           }
         },
         {
@@ -2891,40 +3012,131 @@
           "number": 39,
           "url": "https://leetcode.com/problems/combination-sum/",
           "prompt": "Find combinations that sum to a target.",
-          "why": "Reuse a candidate by recursing from its index; stop when the remaining target is negative.",
+          "why": "Keep choices in nondecreasing order to avoid duplicate combinations. Recurse from the same candidate index to allow reuse while the target remains positive.",
           "visual": {
             "items": [
-              "start",
-              "choose 1",
-              "choose 2",
-              "undo"
+              2,
+              3,
+              5
             ],
             "frames": [
+              {
+                "active": [],
+                "state": "Path: []. Remaining: 7",
+                "caption": "Start with sorted positive candidates. Any value can be the first choice."
+              },
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Combination Sum.",
-                "state": "[]"
+                "state": "Path: [2]. Remaining: 5",
+                "caption": "Choose 2. The next choice can still use 2."
               },
               {
                 "active": [
+                  0
+                ],
+                "state": "Path: [2, 2]. Remaining: 3",
+                "caption": "Reuse 2. The next candidate can be 2 or 3."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "Path: [2, 2, 2]. Remaining: 1",
+                "caption": "Taking a third 2 leaves 1. Even the smallest candidate exceeds it, so return."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "Path: [2, 2]. Remaining: 3",
+                "caption": "Undo the third 2 to try the next candidate at this depth."
+              },
+              {
+                "active": [
+                  0,
                   1
                 ],
-                "caption": "Reuse a candidate by recursing from its index; stop when the remaining target is negative.",
-                "state": "[1]"
+                "state": "Path: [2, 2, 3]. Remaining: 0. Save [2, 2, 3]",
+                "caption": "Choose 3. This path reaches the target."
               },
               {
                 "active": [
+                  0
+                ],
+                "state": "Path: [2]. Remaining: 5",
+                "caption": "Return past [2, 2]. The next choice to test after the first 2 is 3."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Path: [2, 3]. Remaining: 2",
+                "caption": "No allowed candidate is 2 or smaller in this branch. Return without adding an answer."
+              },
+              {
+                "active": [
+                  0,
                   2
                 ],
-                "caption": "Apply the same invariant to complete Combination Sum.",
-                "state": "[2]"
+                "state": "Path: [2, 5]. Remaining: 0. Save [2, 5]",
+                "caption": "Undo 3 and choose 5 instead. That gives the second answer."
+              },
+              {
+                "active": [],
+                "state": "Results: [[2, 2, 3], [2, 5]]",
+                "caption": "After undoing the first 2, try starting with 3 or 5. Those branches also run out of choices before reaching 7."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Positive candidates [2, 3, 5], target 7.",
+            "output": "[[2, 2, 3], [2, 5]], in either order.",
+            "steps": [
+              "Choose 2 twice. The remaining amounts are 5 and then 3. A third 2 would leave 1, too little for any candidate.",
+              "Backtrack to [2, 2]. Try 3 in place of the third 2. The remaining amount is zero, so save [2, 2, 3].",
+              "Backtrack to [2]. A next choice of 3 leaves 2. Because the branch can only reuse 3 or take larger numbers, it cannot finish.",
+              "From [2], try 5. The remaining amount is zero, so save [2, 5]. Branches starting at 3 or 5 cannot reach 7 without a smaller candidate."
+            ],
+            "whyItWorks": "Each multiset of candidates has one nondecreasing sequence, so using only the current index or later indices covers each combination once. Because every candidate is positive, the remaining amount falls and too-large choices can safely be skipped.",
+            "cost": "The search can take exponential time. With m candidates and smallest value a, there are at most m choices per step and at most floor(target ÷ a) steps on a branch. Copying results takes time proportional to their total length. The path and recursion use space proportional to depth, excluding output and any sorted copy of candidates.",
+            "pitfall": "Advancing past the chosen index would forbid reuse. Going back to index zero at every depth would generate different orders of the same combination."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Imagine trying two-letter codes. You can choose A or B for either position, except the code BB is forbidden. Try A first, fill the second position, then erase the second letter so you can try its alternative. After finding every code that starts with A, erase A and start with B.",
+        "terms": [
+          {
+            "term": "Path",
+            "definition": "The choices made so far, such as [A] when only the first position is filled."
+          },
+          {
+            "term": "Branch",
+            "definition": "All continuations of one choice. The branch starting at [A] contains AA and AB."
+          },
+          {
+            "term": "Recursion and base case",
+            "definition": "A function calls itself on the next choice. A base case tells it when to stop, such as when the code is complete."
+          },
+          {
+            "term": "Pruning",
+            "definition": "Skipping a choice that cannot lead to a valid answer. In the code example, B cannot follow B."
+          }
+        ],
+        "steps": [
+          "Start with an empty path. Each call works on the next open position.",
+          "Pick a legal choice and append it to the path. Recurse to fill the next position.",
+          "At a complete answer, save a copy and return. In Python, path.copy() keeps the saved list independent.",
+          "After the recursive call returns, pop the choice made by this call. The restored path is the starting point for its next branch."
+        ],
+        "check": {
+          "question": "After saving AA, which A do you remove to try AB? How many valid codes will you save altogether?",
+          "answer": "Remove only the second A. The first A stays while you try B as the second letter. The final codes are AA, AB, and BA. You skip BB."
+        }
+      }
     },
     {
       "id": "dynamic-programming",
@@ -6251,5 +6463,5 @@
       }
     }
   ],
-  "featuredTopicId": "heaps"
+  "featuredTopicId": "backtracking"
 }
