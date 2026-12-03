@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-02T08:01:48+08:00",
+  "lastUpdated": "2026-12-03T09:58:35+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -4723,6 +4723,177 @@
         ],
         "verify": "Write test rows around the snapshot boundary, kill capture after Kafka acknowledgement, and restart the destination mid-apply. Verify that every committed change is represented and no row version regresses."
       }
+    },
+    "progressive-deployment": {
+      "intro": "Keep the stable and candidate versions running separately. A controller reconciles durable release intent with the observed workload, gateway, and telemetry before increasing exposure.",
+      "sections": [
+        {
+          "title": "Scope and release records",
+          "body": "Start with one cluster and stateless services whose old and new versions can run together. Accept immutable image digests, a request ID, a service, and a rollout policy. Store one desired rollout per service with a monotonically increasing intent revision. Store each step’s requested weight, observed route generation, health window, and result. A release can be pending, exposing, evaluating, aborting, or complete. A newer abort intent supersedes promotion and keeps its own revision. Database migration, long-lived stream migration, and multi-cluster coordination are outside this design."
+        },
+        {
+          "title": "Prepare the candidate and expose it",
+          "body": "Run each version in its own Kubernetes Deployment and Service, with selectors that match only that version. Wait for enough candidate replicas to pass readiness checks and verify the revision with a synthetic request. Keep the stable deployment at full capacity. Before each step, verify that enough candidate replicas are ready for the proposed load. Change Gateway API HTTPRoute backend weights in discrete steps. Start each measurement window only after the expected route generation is accepted and gateway probes or request counters show that the data plane is using it. An accepted configuration can still be propagating. Measure actual split by version and exclude the propagation window."
+        },
+        {
+          "title": "Choose when to promote",
+          "body": "Use per-version gateway request counts, response classes, and latency histograms. Evaluate candidate error rate and p95 latency against the stable version over the same interval while both receive live traffic. Require enough requests and recent samples. Apply absolute thresholds for both versions and the overall gateway, including errors that happen before a backend is selected. Pause if a scrape or traffic volume is insufficient. For a low-volume service, extend the observation window or run documented synthetic checks. Timebox an inconclusive rollout and revert rather than silently treating missing data as success. At 100%, verify absolute thresholds and compare to the recorded stable baseline before draining the old version."
+        },
+        {
+          "title": "Reconcile restarts and aborts",
+          "body": "Use a queue keyed by service and an idempotent reconcile loop. Read current release intent and the existing route before acting. Store the applied intent revision and step alongside the route weights. Update the route with a resourceVersion precondition and reject proposals older than the route’s applied intent. On conflict, reread the release and route. A controller that restarts after writing a route can observe that step and wait for evidence rather than applying the next one. Accept an abort only for the active release and update its desired state conditionally. Write a newer intent with zero candidate weight, then wait for the data plane and drain to confirm before reporting completion. A stale reconcile cannot overwrite the rollback route once that newer revision is applied."
+        },
+        {
+          "title": "Operations and verification",
+          "body": "Rolling exposure limits how many users encounter a regression but needs spare capacity and trustworthy telemetry. Track rollout queue depth, ready replica counts, route propagation delay, sample freshness, and rollback convergence time. Test slow candidate startup, late and missing metrics, conflicting route writes, and a restart after updating the route but before recording progress. Inject a higher error rate at 5% and confirm the controller never advances to 25%, restores traffic to stable, and waits for data-plane confirmation before declaring rollback complete."
+        }
+      ],
+      "board": [
+        {
+          "title": "Prepare and expose the candidate",
+          "steps": [
+            {
+              "name": "Release API",
+              "detail": "Records the image digest, rollout policy, and desired revision.",
+              "stackIds": [
+                "workload"
+              ]
+            },
+            {
+              "name": "Release controller",
+              "detail": "Creates the isolated candidate workload and checks readiness.",
+              "stackIds": [
+                "workload"
+              ]
+            },
+            {
+              "name": "HTTP gateway",
+              "detail": "Receives a route with stable and candidate backend weights.",
+              "stackIds": [
+                "route"
+              ]
+            },
+            {
+              "name": "Gateway probes",
+              "detail": "Confirm the new configuration is in use before sampling."
+            }
+          ]
+        },
+        {
+          "title": "Evaluate a rollout step",
+          "steps": [
+            {
+              "name": "HTTP gateway",
+              "detail": "Records outcomes and latency by served version.",
+              "stackIds": [
+                "route"
+              ]
+            },
+            {
+              "name": "Metrics store",
+              "detail": "Supplies recent version-specific counts and latency buckets.",
+              "stackIds": [
+                "metrics"
+              ]
+            },
+            {
+              "name": "Release controller",
+              "detail": "Records a decision to promote, pause, or roll back.",
+              "stackIds": [
+                "workload"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Abort and recover",
+          "steps": [
+            {
+              "name": "Release API",
+              "detail": "Records a newer abort revision.",
+              "stackIds": [
+                "workload"
+              ]
+            },
+            {
+              "name": "Release controller",
+              "detail": "Restores stable traffic through a conditional route update.",
+              "stackIds": [
+                "route"
+              ]
+            },
+            {
+              "name": "HTTP gateway",
+              "detail": "Converges to zero candidate traffic and drains old requests.",
+              "stackIds": [
+                "route"
+              ]
+            },
+            {
+              "name": "Release status",
+              "detail": "Confirms rollback after observed traffic matches the abort."
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "workload",
+          "name": "Kubernetes API and Deployments",
+          "role": "Authoritative release intent and workload lifecycle.",
+          "reason": "Store desired and observed release state in a custom resource. Use Deployments and readiness probes to keep separately selectable stable and candidate replicas.",
+          "tradeoff": "Readiness covers ability to receive requests. It cannot replace a live outcome check. Updates across several objects converge asynchronously.",
+          "highlight": true
+        },
+        {
+          "id": "route",
+          "name": "Kubernetes Gateway API HTTPRoute",
+          "role": "Weighted traffic routing.",
+          "reason": "Set relative backend weights and track the intended route generation. Use Kubernetes resourceVersion to reject stale writes to the same object.",
+          "tradeoff": "Control-plane acceptance precedes observed traffic. Ensure the controller verifies the route in the data plane and uses actual traffic for comparisons.",
+          "highlight": true
+        },
+        {
+          "id": "metrics",
+          "name": "Prometheus",
+          "role": "Per-version health signals.",
+          "reason": "Collect request counters and latency histograms. Compute windowed rates and latency by version to evaluate the current step.",
+          "tradeoff": "Scrape delays and sparse traffic can make results inconclusive. Pause when the window lacks fresh samples.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Start a release, increase traffic in stages, read status, and abort to the previous version.",
+        "constraints": "Use 5%, 25%, and 100% steps. Keep stable capacity and require readiness, route confirmation, and current metrics.",
+        "outOfScope": "Schema migration, long-lived stream migration, and coordination across clusters.",
+        "entities": "Service, image digest, release intent revision, rollout step, route generation, metrics window.",
+        "interfaces": [
+          {
+            "call": "POST /services/{id}/releases",
+            "purpose": "Record a desired image and policy using a retry key."
+          },
+          {
+            "call": "GET /services/{id}/releases/{release}",
+            "purpose": "Show the current step, observed traffic, and last decision."
+          },
+          {
+            "call": "POST /services/{id}/releases/{release}/abort",
+            "purpose": "Create a newer intent to return traffic to stable."
+          }
+        ],
+        "baseline": "Start a separately addressable candidate in Kubernetes. After readiness and a probe pass, apply the first HTTPRoute weight. Evaluate fresh per-version metrics after confirming traffic has shifted.",
+        "deepDives": [
+          {
+            "question": "What if monitoring goes quiet at 5%?",
+            "response": "Require recent data and a minimum number of requests before promotion. Keep the current weight while waiting within a deadline, then revert if the rollout remains inconclusive. Missing telemetry cannot count as a pass."
+          },
+          {
+            "question": "How does a controller restart during rollback?",
+            "response": "Persist abort as a newer revision. Resume reconciliation from the stored intent and observed route, update weights conditionally, and wait for data-plane convergence. Reject any stale promotion whose revision predates the applied rollback."
+          }
+        ],
+        "verify": "Inject errors at the first ramp step, delay gateway application, and restart the controller after a route write. Verify it never promotes on stale data or reports rollback before stable traffic is restored."
+      }
     }
   },
   "systems": [
@@ -5217,53 +5388,109 @@
         "Explain the source checkpoint, Kafka offset, and sink checkpoint. What does each one acknowledge?",
         "Describe how the system handles a stalled sink, an expired offset, and source failover."
       ]
+    },
+    {
+      "id": "progressive-deployment",
+      "title": "Design a progressive deployment service",
+      "topic": "Canary rollouts and safe promotion",
+      "tag": "Advanced",
+      "scenario": "Build a service that deploys a new container version of a stateless HTTP API. Operators can start a release, inspect its progress, and abort it. Route 5%, then 25%, then 100% of traffic to the new version as health checks pass. Keep the previous version able to take full traffic during the rollout. Explain what happens if traffic rules apply slowly, metrics stop arriving, or the controller restarts partway through a rollback.",
+      "guide": [
+        "Clarify what constitutes a release, when each step can advance, and what rollback promises.",
+        "Trace a release from accepted image to its first live request. How do you know the route is active?",
+        "Explain how to compare error rates and latency for stable and candidate traffic.",
+        "Describe how a restart or a delayed worker affects promotion and rollback."
+      ]
     }
   ],
   "trend": {
-    "title": "Measure agent cost per successful task",
-    "intro": "AWS’s December 1 AgentCore announcement adds preview cost estimates at session, trace, and span level. That makes it easier to see which model call, tool, or retry drove a costly run. Connect those estimates to whether the user’s task actually succeeded before deciding where to optimize.",
+    "title": "Give data agents verified business definitions",
+    "intro": "The December 2 AWS engineering post highlights AWS Context, which can supply agents with metric definitions and verified queries grounded in company data. A schema can tell an agent where the subscription records live. An approved definition tells it what counts as an active subscriber.",
     "points": [
       {
-        "title": "Count the whole task",
-        "text": "Group all attempts and fallbacks under one task ID and record the final outcome. Divide the total cost of all attempts in a comparable workload by the number of completed successes. Track the success rate and latency alongside this number so a cheaper but less reliable version stays visible."
+        "title": "Make the definition explicit",
+        "text": "Write down the metric’s owner, formula, exclusions, time zone, and authoritative source. If active subscribers includes only paid accounts at the daily cutoff and excludes trials, put those rules in a reviewed definition and keep a small verified query with it."
       },
       {
-        "title": "Break down expensive runs",
-        "text": "Inspect costly traces and separate model calls, compute, and tool costs. A smaller model can be cheaper per call and still cost more per completed task if it retries more often. Compare variants on the same task mix and check changes in outcome quality."
+        "title": "Record which definition the agent used",
+        "text": "Retrieve the approved definition and check access to the underlying data before running a query. Record the definition version, source, and query or result reference. If the question could mean two different metrics, ask which definition the user wants."
       },
       {
-        "title": "Track which costs are missing",
-        "text": "Check telemetry coverage before comparing two versions. Mark unknown cost as missing. Add estimates for out-of-band tools they both use and reconcile overall spend with billing data. AWS’s feature uses public rates and excludes some charges at launch, including external model costs."
+        "title": "Test meaning as well as valid SQL",
+        "text": "Use a small fixture with a free trial, a canceled subscription, and a paid account near the cutoff. Check that the agent returns the reviewed total, applies user permissions, and cites the right definition. Repeat the cases when data or definitions change."
       }
     ],
-    "sourceTitle": "AWS · AgentCore cost visibility announcement",
-    "sourceUrl": "https://aws.amazon.com/about-aws/whats-new/2026/12/agentcore-agent-fleet-cost-visibility/",
-    "readingTitle": "AWS · AgentCore cost observability FAQ",
-    "readingUrl": "https://aws.amazon.com/bedrock/agentcore/faqs/",
-    "readingSummary": "Describes how cost estimates are attached to spans, which services they cover, and why public-rate estimates differ from the invoice.",
+    "sourceTitle": "AWS · How agents use data and business context",
+    "sourceUrl": "https://aws.amazon.com/blogs/aws/aws-helps-agents-do-more-with-your-data/",
+    "readingTitle": "AWS Context · Questions over structured data",
+    "readingUrl": "https://docs.aws.amazon.com/context/latest/userguide/how-aws-context-answers-questions-over-structured-data.html",
+    "readingSummary": "Explains how verified queries and metric definitions help answer questions over structured data when different calculations are plausible.",
     "sources": [
       {
-        "title": "AWS · AgentCore cost visibility (December 1)",
-        "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/agentcore-agent-fleet-cost-visibility/",
-        "note": "Announces preview visibility across agents, sessions, traces, and spans in supported regions."
+        "title": "AWS News Blog · How agents use data and business context (December 2)",
+        "url": "https://aws.amazon.com/blogs/aws/aws-helps-agents-do-more-with-your-data/",
+        "note": "Presents AWS Context as a shared way to supply agents with business definitions and data context."
       },
       {
-        "title": "AWS · AgentCore cost observability FAQ",
-        "url": "https://aws.amazon.com/bedrock/agentcore/faqs/",
-        "note": "Explains cost per successful task, span pricing, and exclusions such as externally hosted models and some shared infrastructure costs."
+        "title": "AWS Context · Questions over structured data",
+        "url": "https://docs.aws.amazon.com/context/latest/userguide/how-aws-context-answers-questions-over-structured-data.html",
+        "note": "Describes when to add verified queries and metric definitions for calculations that can be misinterpreted."
       },
       {
-        "title": "AWS · AgentCore cost glossary",
-        "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/acv-glossary.html",
-        "note": "Defines the units of instrumentation and distinguishes unavailable values from zero cost."
+        "title": "AWS Context · Building and curating context",
+        "url": "https://docs.aws.amazon.com/context/latest/userguide/building-and-curating-context.html",
+        "note": "Describes curation policies for the material that reaches an agent context."
       }
     ],
-    "reviewSummary": "The December 1 AWS announcement adds a way to link step-level estimates to agent outcomes. The preview provides implementation guidance but no evidence that a given routing strategy reduces cost. Compare cost per successful task with equivalent workloads, coverage checks, and outcome metrics.",
-    "reviewed": "2026-12-02",
-    "updated": "2026-12-02"
+    "reviewSummary": "The December 2 AWS post and developer guide describe a concrete way to supply agents with verified metric definitions and query examples. The new briefing covers how to review, version, and test those definitions. Product documentation establishes availability of the mechanism. Correctness still needs evaluation on the team’s own business questions.",
+    "reviewed": "2026-12-03",
+    "updated": "2026-12-03"
   },
-  "featuredSystemId": "change-data-capture",
+  "featuredSystemId": "progressive-deployment",
   "trendHistory": [
+    {
+      "title": "Measure agent cost per successful task",
+      "intro": "AWS’s December 1 AgentCore announcement adds preview cost estimates at session, trace, and span level. That makes it easier to see which model call, tool, or retry drove a costly run. Connect those estimates to whether the user’s task actually succeeded before deciding where to optimize.",
+      "points": [
+        {
+          "title": "Count the whole task",
+          "text": "Group all attempts and fallbacks under one task ID and record the final outcome. Divide the total cost of all attempts in a comparable workload by the number of completed successes. Track the success rate and latency alongside this number so a cheaper but less reliable version stays visible."
+        },
+        {
+          "title": "Break down expensive runs",
+          "text": "Inspect costly traces and separate model calls, compute, and tool costs. A smaller model can be cheaper per call and still cost more per completed task if it retries more often. Compare variants on the same task mix and check changes in outcome quality."
+        },
+        {
+          "title": "Track which costs are missing",
+          "text": "Check telemetry coverage before comparing two versions. Mark unknown cost as missing. Add estimates for out-of-band tools they both use and reconcile overall spend with billing data. AWS’s feature uses public rates and excludes some charges at launch, including external model costs."
+        }
+      ],
+      "sourceTitle": "AWS · AgentCore cost visibility announcement",
+      "sourceUrl": "https://aws.amazon.com/about-aws/whats-new/2026/12/agentcore-agent-fleet-cost-visibility/",
+      "readingTitle": "AWS · AgentCore cost observability FAQ",
+      "readingUrl": "https://aws.amazon.com/bedrock/agentcore/faqs/",
+      "readingSummary": "Describes how cost estimates are attached to spans, which services they cover, and why public-rate estimates differ from the invoice.",
+      "sources": [
+        {
+          "title": "AWS · AgentCore cost visibility (December 1)",
+          "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/agentcore-agent-fleet-cost-visibility/",
+          "note": "Announces preview visibility across agents, sessions, traces, and spans in supported regions."
+        },
+        {
+          "title": "AWS · AgentCore cost observability FAQ",
+          "url": "https://aws.amazon.com/bedrock/agentcore/faqs/",
+          "note": "Explains cost per successful task, span pricing, and exclusions such as externally hosted models and some shared infrastructure costs."
+        },
+        {
+          "title": "AWS · AgentCore cost glossary",
+          "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/acv-glossary.html",
+          "note": "Defines the units of instrumentation and distinguishes unavailable values from zero cost."
+        }
+      ],
+      "reviewSummary": "The December 1 AWS announcement adds a way to link step-level estimates to agent outcomes. The preview provides implementation guidance but no evidence that a given routing strategy reduces cost. Compare cost per successful task with equivalent workloads, coverage checks, and outcome metrics.",
+      "reviewed": "2026-12-02",
+      "updated": "2026-12-02"
+    },
     {
       "title": "Keep agent evaluations runnable outside a hosted dashboard",
       "intro": "OpenAI’s migration guide records the November 30 shutdown of its Evals API and dashboard. Keep the inputs and grading rules for release-critical evaluations in a form your team can run elsewhere. A historical pass rate alone cannot tell you which cases still pass after migration.",
