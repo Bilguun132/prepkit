@@ -3456,9 +3456,9 @@
     },
     {
       "id": "greedy-intervals",
-      "title": "Greedy intervals",
-      "subtitle": "Choose an ordering that makes each decision safe.",
-      "summary": "A greedy algorithm makes one decision at a time. For intervals, the safe choice depends on whether you want to cover every interval or keep as many compatible intervals as possible.",
+      "title": "Intervals and greedy algorithms",
+      "subtitle": "Merge ranges, schedule compatible intervals, and track reachability.",
+      "summary": "Sort by start time to merge intervals and by finish time to keep the most compatible intervals. Jump Game applies greedy reasoning to array reachability.",
       "principles": [
         "For maximum compatible intervals, sort by finish time and keep the next interval that fits.",
         "For merging, sort by start time and extend the current end until you find a gap.",
@@ -3667,7 +3667,7 @@
           "difficulty": "Medium",
           "number": 55,
           "url": "https://leetcode.com/problems/jump-game/",
-          "prompt": "Determine whether the last index is reachable.",
+          "prompt": "Greedy reachability practice. Given the maximum jump from each index, determine whether you can reach the last index.",
           "why": "Track the farthest reachable index. Every reachable index can extend this boundary. If the scan passes the boundary, no unvisited index can help.",
           "visual": {
             "items": [
