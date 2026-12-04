@@ -3457,54 +3457,21 @@
     {
       "id": "greedy-intervals",
       "title": "Greedy intervals",
-      "subtitle": "Sort endpoints to make local choices safely.",
-      "summary": "For many interval problems, sorting by an endpoint makes each local decision preserve the most room for what follows.",
+      "subtitle": "Choose an ordering that makes each decision safe.",
+      "summary": "A greedy algorithm makes one decision at a time. For intervals, the safe choice depends on whether you want to cover every interval or keep as many compatible intervals as possible.",
       "principles": [
-        "Clarify whether touching intervals overlap.",
-        "For selecting intervals, earliest finishing time leaves most remaining space.",
-        "For merging, compare the next start with the current end."
+        "For maximum compatible intervals, sort by finish time and keep the next interval that fits.",
+        "For merging, sort by start time and extend the current end until you find a gap.",
+        "Check the boundary rule. An equal end and start can mean compatible bookings or a shared point to merge."
       ],
       "conceptFrames": {
         "items": [
-          [
-            1,
-            3
-          ],
-          [
-            2,
-            6
-          ],
-          [
-            8,
-            10
-          ],
-          [
-            15,
-            18
-          ]
+          "[0, 4)",
+          "[0, 2)",
+          "[2, 5)",
+          "[5, 6)"
         ],
         "frames": [
-          {
-            "active": [
-              0
-            ],
-            "caption": "Observe the current state: [1, 6].",
-            "state": [
-              1,
-              6
-            ]
-          },
-          {
-            "active": [
-              0,
-              1
-            ],
-            "caption": "Apply the pattern and update the stored state: [8, 10].",
-            "state": [
-              8,
-              10
-            ]
-          },
           {
             "active": [
               0,
@@ -3512,11 +3479,37 @@
               2,
               3
             ],
-            "caption": "The invariant leads to the result: [15, 18].",
-            "state": [
-              15,
-              18
-            ]
+            "state": "Finish order: [0, 2), [0, 4), [2, 5), [5, 6)",
+            "caption": "Two bookings start at 0. Consider the one that ends at 2 first."
+          },
+          {
+            "active": [
+              1
+            ],
+            "state": "Kept: [0, 2). Last end: 2",
+            "caption": "Keep the first booking in finish order. It leaves more room than the other booking starting at 0."
+          },
+          {
+            "active": [
+              0,
+              1
+            ],
+            "state": "Reject [0, 4). Last end: 2",
+            "caption": "It starts at 0, which is before the accepted booking ends."
+          },
+          {
+            "active": [
+              2
+            ],
+            "state": "Kept: [0, 2), [2, 5). Last end: 5",
+            "caption": "The next booking starts exactly at 2. A meeting can use the room as soon as the previous one ends."
+          },
+          {
+            "active": [
+              3
+            ],
+            "state": "Kept: [0, 2), [2, 5), [5, 6). Count: 3",
+            "caption": "The final booking starts at 5 and fits. The longer booking starting at 0 would have blocked the middle meeting."
           }
         ]
       },
@@ -3527,58 +3520,75 @@
           "number": 56,
           "url": "https://leetcode.com/problems/merge-intervals/",
           "prompt": "Merge all overlapping intervals.",
-          "why": "Sort by start and extend the current interval while the next one overlaps.",
+          "why": "Sort by start. If the next interval reaches the current end or starts earlier, extend the covered range using the larger endpoint.",
           "visual": {
             "items": [
-              [
-                1,
-                3
-              ],
-              [
-                2,
-                6
-              ],
-              [
-                8,
-                10
-              ],
-              [
-                15,
-                18
-              ]
+              "[2,4]",
+              "[7,8]",
+              "[1,2]",
+              "[3,3]",
+              "[8,10]"
             ],
             "frames": [
               {
                 "active": [
-                  0
+                  2
                 ],
-                "caption": "Identify the state relevant to Merge Intervals.",
-                "state": [
-                  1,
-                  6
-                ]
+                "state": "Current: [1, 2]. Done: []",
+                "caption": "Sort by start and begin with the third input interval, [1,2]."
+              },
+              {
+                "active": [
+                  0,
+                  2
+                ],
+                "state": "Current: [1, 4]. Done: []",
+                "caption": "Start 2 meets the current end 2 and extends the range to end at 4."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "Current: [1, 4]. Done: []",
+                "caption": "The interval [3,3] is contained. The maximum end stays 4."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "Sort by start and extend the current interval while the next one overlaps.",
-                "state": [
-                  8,
-                  10
-                ]
+                "state": "Current: [7, 8]. Done: [[1, 4]]",
+                "caption": "Start 7 is beyond end 4, so emit the first range and start a new one."
               },
               {
                 "active": [
-                  2
+                  1,
+                  4
                 ],
-                "caption": "Apply the same invariant to complete Merge Intervals.",
-                "state": [
-                  15,
-                  18
-                ]
+                "state": "Current: [7, 10]. Done: [[1, 4]]",
+                "caption": "Start 8 touches the current range and extends it to 10."
+              },
+              {
+                "active": [
+                  2,
+                  4
+                ],
+                "state": "Result: [[1, 4], [7, 10]]",
+                "caption": "The scan is finished. Emit the current range too."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Intervals [[2,4], [7,8], [1,2], [3,3], [8,10]]. Intervals that touch at an endpoint merge in this problem.",
+            "output": "[[1,4], [7,10]].",
+            "steps": [
+              "Sort by start and open [1,2]. The next interval [2,4] touches it, so extend the end to 4.",
+              "Process [3,3]. It lies inside [1,4], so the current interval stays [1,4].",
+              "The start 7 is after the current end 4. Save [1,4] and open [7,8].",
+              "Merge the touching interval [8,10] into [7,10], then save the final current interval."
+            ],
+            "whyItWorks": "After sorting, an interval that starts after the current end proves there is a gap. Every later start is at least as large, so the current interval is complete and can be emitted.",
+            "cost": "O(n log n) time to sort and O(n) to scan. Up to O(n) space is needed for the result, plus the space used by sorting.",
+            "pitfall": "Use max(current_end, next_end). Setting the end to the next end unconditionally would shrink the result when the next interval is contained."
           }
         },
         {
@@ -3587,58 +3597,69 @@
           "number": 435,
           "url": "https://leetcode.com/problems/non-overlapping-intervals/",
           "prompt": "Remove the fewest intervals to eliminate overlap.",
-          "why": "Keep the interval that ends earliest whenever a conflict occurs.",
+          "why": "Removing the fewest means keeping the most. Sort by end time so each accepted interval leaves the earliest possible opening for the remaining ones.",
           "visual": {
             "items": [
-              [
-                1,
-                3
-              ],
-              [
-                2,
-                6
-              ],
-              [
-                8,
-                10
-              ],
-              [
-                15,
-                18
-              ]
+              "[1,6]",
+              "[2,3]",
+              "[3,4]",
+              "[4,5]",
+              "[5,7]"
             ],
             "frames": [
               {
                 "active": [
-                  0
-                ],
-                "caption": "Identify the state relevant to Non-overlapping Intervals.",
-                "state": [
-                  1,
-                  6
-                ]
-              },
-              {
-                "active": [
                   1
                 ],
-                "caption": "Keep the interval that ends earliest whenever a conflict occurs.",
-                "state": [
-                  8,
-                  10
-                ]
+                "state": "Kept: [[2, 3]]. Last end: 3",
+                "caption": "The interval [2,3] has the earliest end and is kept first."
               },
               {
                 "active": [
+                  1,
                   2
                 ],
-                "caption": "Apply the same invariant to complete Non-overlapping Intervals.",
-                "state": [
-                  15,
-                  18
-                ]
+                "state": "Kept: [[2, 3], [3, 4]]. Last end: 4",
+                "caption": "Keep [3,4] because it starts at the last end."
+              },
+              {
+                "active": [
+                  2,
+                  3
+                ],
+                "state": "Kept: [[2, 3], [3, 4], [4, 5]]. Last end: 5",
+                "caption": "Keep [4,5] for the same reason."
+              },
+              {
+                "active": [
+                  0,
+                  3
+                ],
+                "state": "Skip [1,6]. Last end: 5",
+                "caption": "The long interval conflicts with the latest accepted interval. It would also have crowded out earlier choices."
+              },
+              {
+                "active": [
+                  3,
+                  4
+                ],
+                "state": "Kept: [[2, 3], [3, 4], [4, 5], [5, 7]]. Removals: 1",
+                "caption": "The last interval fits. There are five inputs and four kept."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Intervals [[1,6], [2,3], [3,4], [4,5], [5,7]]. Touching intervals may both be kept.",
+            "output": "1 removal. Remove [1,6] and keep the other four.",
+            "steps": [
+              "Sort by end time. Keep [2,3] first because it finishes earliest.",
+              "Keep [3,4] and then [4,5]. Each begins right at the previous end.",
+              "Skip [1,6]. Its start is before the last accepted end, 5.",
+              "Keep [5,7]. Subtract the four kept intervals from the five inputs to get one removal."
+            ],
+            "whyItWorks": "In any optimal solution, the first selected interval finishes at or after the earliest finish. Swapping in the earliest finisher leaves every later choice valid. The same argument applies after each chosen interval.",
+            "cost": "O(n log n) time for sorting and a linear scan. Beyond sorting, you need only the last accepted end and a count.",
+            "pitfall": "Use start ≥ last_end. A strict greater-than check would incorrectly reject touching intervals for this problem."
           }
         },
         {
@@ -3647,61 +3668,86 @@
           "number": 55,
           "url": "https://leetcode.com/problems/jump-game/",
           "prompt": "Determine whether the last index is reachable.",
-          "why": "Track the farthest reachable index and stop if progress falls behind the current index.",
+          "why": "Track the farthest reachable index. Every reachable index can extend this boundary. If the scan passes the boundary, no unvisited index can help.",
           "visual": {
             "items": [
-              [
-                1,
-                3
-              ],
-              [
-                2,
-                6
-              ],
-              [
-                8,
-                10
-              ],
-              [
-                15,
-                18
-              ]
+              2,
+              3,
+              0,
+              0,
+              4
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Jump Game.",
-                "state": [
-                  1,
-                  6
-                ]
+                "state": "At start. Farthest: 0",
+                "caption": "Only the starting position is guaranteed reachable before the first update."
               },
               {
                 "active": [
-                  1
-                ],
-                "caption": "Track the farthest reachable index and stop if progress falls behind the current index.",
-                "state": [
-                  8,
-                  10
-                ]
-              },
-              {
-                "active": [
+                  0,
                   2
                 ],
-                "caption": "Apply the same invariant to complete Jump Game.",
-                "state": [
-                  15,
-                  18
-                ]
+                "state": "After index 0. Farthest: 2",
+                "caption": "A jump of at most 2 lets you reach either index 1 or 2."
+              },
+              {
+                "active": [
+                  1,
+                  4
+                ],
+                "state": "After index 1. Farthest: 4. Result: true",
+                "caption": "Index 1 is reachable and can jump three positions to the goal. Stop once the boundary reaches index 4."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Jump lengths [2, 3, 0, 0, 4]. The number at each index is the maximum jump length from that position.",
+            "output": "True, because you can jump 0 → 1 → 4.",
+            "steps": [
+              "Start at index 0, the only position known to be reachable.",
+              "From reachable index 0, the maximum jump is 2. Indices 1 and 2 are both available, so the boundary becomes 2.",
+              "Visit index 1 in the scan. It can reach 1 + 3 = 4, so the boundary moves to the last index and you can return True."
+            ],
+            "whyItWorks": "You can take any jump length up to the current limit. Extending from a reachable index makes all positions up to the new boundary reachable. If the next index is beyond that boundary, no reachable position has a jump that crosses it.",
+            "cost": "O(n) time to scan at most n indices and O(1) extra space for the boundary.",
+            "pitfall": "The number is a maximum. Always taking the full jump from index 0 would land at index 2 and get stuck. For [2,0,0,1], the boundary stays at 2 and the scan correctly fails at index 3."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Suppose several meetings compete for one room. You want the most meetings, regardless of their length. The first accepted meeting should finish as early as possible. If you replaced the first meeting in any valid schedule with an earlier-finishing one, the other meetings would still fit.",
+        "terms": [
+          {
+            "term": "Interval",
+            "definition": "A start and an end, such as a booking from time 2 to time 5."
+          },
+          {
+            "term": "Compatible",
+            "definition": "Two bookings can both be accepted if one finishes before or just when the other starts in this example."
+          },
+          {
+            "term": "Greedy choice",
+            "definition": "A local choice you commit to because you can show it preserves an optimal answer."
+          },
+          {
+            "term": "Exchange argument",
+            "definition": "A proof that swaps part of an optimal solution for your choice without hurting the result."
+          }
+        ],
+        "steps": [
+          "For room scheduling, sort the requests by when they finish. This puts the booking that leaves the most time after it first.",
+          "Keep the first booking. Scan the rest and accept a booking only if its start is at least the end of the last accepted one.",
+          "An optimal schedule can start with your choice. Replace its first booking with yours, which finishes no later, and keep the remaining schedule.",
+          "Repeat the same reasoning after every choice. Sorting takes O(n log n) time, then the scan takes O(n)."
+        ],
+        "check": {
+          "question": "After keeping the booking [0, 2), should you keep [2, 5) next if bookings can start the instant another ends?",
+          "answer": "Yes. Its start equals the prior end, so they are compatible under this rule. Move the last accepted end to 5."
+        }
+      }
     },
     {
       "id": "tries",
@@ -6609,5 +6655,5 @@
       }
     }
   ],
-  "featuredTopicId": "dynamic-programming"
+  "featuredTopicId": "greedy-intervals"
 }

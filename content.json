@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-03T09:58:35+08:00",
+  "lastUpdated": "2026-12-04T08:06:10+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -4894,6 +4894,184 @@
         ],
         "verify": "Inject errors at the first ramp step, delay gateway application, and restart the controller after a route write. Verify it never promotes on stale data or reports rollback before stable traffic is restored."
       }
+    },
+    "multiplayer-matchmaking": {
+      "intro": "Use a fast skill index to propose groups. Atomically reserve players in an authoritative store, then allocate a game server using the committed match identity.",
+      "sections": [
+        {
+          "title": "Scope and targets",
+          "body": "Start with solo tickets and four participants per match. Each account routes ticket and match mutations to one authoritative region, and matching is within that region and one game mode. Keep one active ticket or match per player across modes in the same authority. Never relax the latency limit or platform requirements. Start with narrow skill bands and widen each player’s allowed range with wait time to a maximum. A sparse pool can still exceed the wait target. Track queue time and skill spread per pool because an overall average can hide bad outliers."
+        },
+        {
+          "title": "Queue and discovery",
+          "body": "Use a retry key to admit one active ticket with an immutable ticket ID, player ID, enqueue time, game mode, skill, latency eligibility, state, and version. The ticket row and outbox event commit together. Project queued tickets into per-pool Redis sorted sets scored by skill. Workers start from an oldest eligible ticket from an age index and query bounded skill ranges. Filter for the latency limit, each player’s eligible skill range, and team balance. Treat Redis candidates as suggestions. A delayed projection can contain a canceled or reserved ticket. Build or repair the indexes from the authoritative ticket store."
+        },
+        {
+          "title": "Reserve and cancel without races",
+          "body": "In a short PostgreSQL transaction, lock the selected ticket rows in a consistent order, then revalidate that all are queued and still eligible. Atomically mark all four reserved and create one pending match with its roster and reservation expiry. An active-player uniqueness rule in the same regional database prevents duplicate active tickets. Cancellation uses the same ticket state transition. If it wins before reservation, no match can include the player. If reservation wins first, return the pending state and follow the match cancellation policy. Never hold ticket locks while calling the server allocator."
+        },
+        {
+          "title": "Allocation, delivery, and failure",
+          "body": "Persist an allocation attempt and tag the Agones allocation with the match ID and reservation version. A successful allocation claims one ready server. If the call times out, inspect allocations for that match before retrying. If duplicates appear, conditionally attach one server to the still-current pending match. Reclaim other servers only after that assignment commits or the reservation is definitively expired. Check the allocation’s exact server identity and version before releasing it. Only the committed server and roster receive join tokens. If a pending match expires, cancel it and requeue eligible tickets in a transaction that changes their versions. A late allocation with an old version cannot attach. Once assigned, release a player only after the match ends or after assignment expiry is enforced at the join boundary."
+        },
+        {
+          "title": "Tradeoffs and verification",
+          "body": "A bounded skill search is fast but may miss a good match across a pool boundary. Favor older tickets and measure both wait distribution and match quality. A larger ready-server fleet reduces assignment delay at higher idle cost. Exercise competing workers with overlapping rosters, cancellation during reservation, and a connection timeout after allocation. Verify one active assignment per player, no join tokens for a stale allocation, and eventual reclamation of unused servers. Measure ticket admission, discovery delay, reservation contention, and server allocation latency separately."
+        }
+      ],
+      "board": [
+        {
+          "title": "Accept a queue ticket",
+          "steps": [
+            {
+              "name": "Game client",
+              "detail": "Requests a queue ticket for the selected mode."
+            },
+            {
+              "name": "Ticket API",
+              "detail": "Validates eligibility and recovers retried requests."
+            },
+            {
+              "name": "Ticket store",
+              "detail": "Commits the queued ticket and an index update event.",
+              "stackIds": [
+                "authority"
+              ]
+            },
+            {
+              "name": "Candidate index",
+              "detail": "Indexes the ticket by skill and region.",
+              "stackIds": [
+                "candidates"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Form and assign a match",
+          "steps": [
+            {
+              "name": "Match worker",
+              "detail": "Finds an older ticket and nearby skill candidates.",
+              "stackIds": [
+                "candidates"
+              ]
+            },
+            {
+              "name": "Reservation transaction",
+              "detail": "Confirms four still-queued tickets and reserves them together.",
+              "stackIds": [
+                "authority"
+              ]
+            },
+            {
+              "name": "Game server allocator",
+              "detail": "Claims a ready server for the pending match.",
+              "stackIds": [
+                "allocation"
+              ]
+            },
+            {
+              "name": "Match store",
+              "detail": "Commits one live roster and server before returning join details.",
+              "stackIds": [
+                "authority"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover an uncertain allocation",
+          "steps": [
+            {
+              "name": "Allocation worker",
+              "detail": "Gets a timeout and reads the current match attempt.",
+              "stackIds": [
+                "authority"
+              ]
+            },
+            {
+              "name": "Game server fleet",
+              "detail": "Shows servers tagged with the match ID.",
+              "stackIds": [
+                "allocation"
+              ]
+            },
+            {
+              "name": "Match store",
+              "detail": "Accepts one allocation only for the current reservation.",
+              "stackIds": [
+                "authority"
+              ]
+            },
+            {
+              "name": "Cleanup worker",
+              "detail": "Releases any confirmed unused servers.",
+              "stackIds": [
+                "allocation"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "authority",
+          "name": "PostgreSQL",
+          "role": "Authoritative tickets, rosters, and match lifecycle.",
+          "reason": "Row locks and a single transaction let the service claim a full roster only while every ticket is eligible. Unique keys prevent multiple active tickets.",
+          "tradeoff": "Popular pools can cause contention. Keep transactions local and short, and back off after conflicts.",
+          "highlight": true
+        },
+        {
+          "id": "candidates",
+          "name": "Redis sorted sets",
+          "role": "Derived skill range index.",
+          "reason": "Query sorted sets by rating to find a bounded set of candidates in a pool without scanning every ticket.",
+          "tradeoff": "Updates can arrive late. Always revalidate availability in the ticket store before reservation.",
+          "highlight": true
+        },
+        {
+          "id": "allocation",
+          "name": "Agones GameServerAllocation",
+          "role": "Claim a ready game server.",
+          "reason": "Atomically selects one ready instance for an allocation request and can attach match metadata for reconciliation.",
+          "tradeoff": "Server allocation is a separate operation from match commit. A lost response needs reconciliation and cleanup before a join token is issued.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Join or cancel a ranked queue, form a group of four, and return one active game assignment per player.",
+        "constraints": "Aim for p95 wait under 30 seconds in busy pools. Keep a firm latency limit and allow bounded skill widening.",
+        "outOfScope": "Party matching, cross-region matches, game rules, and rating computation.",
+        "entities": "Ticket, player, matchmaking pool, skill range, reservation version, match roster, server allocation.",
+        "interfaces": [
+          {
+            "call": "POST /matchmaking/tickets",
+            "purpose": "Join a mode queue and return an idempotent ticket."
+          },
+          {
+            "call": "GET /matchmaking/tickets/{id}",
+            "purpose": "Read queue state or a committed server assignment."
+          },
+          {
+            "call": "DELETE /matchmaking/tickets/{id}",
+            "purpose": "Cancel a queued ticket if it has not been reserved."
+          }
+        ],
+        "baseline": "Commit tickets in PostgreSQL and index them by skill in Redis. Propose a compatible roster, reserve its tickets together, and request a ready game server. Return join details only after committing the server assignment.",
+        "deepDives": [
+          {
+            "question": "How do overlapping workers avoid matching the same player twice?",
+            "response": "Redis narrows the search. In the reservation transaction, lock all candidate tickets in order and check their current state again. Mark them reserved together or abandon the proposal if any ticket is no longer eligible."
+          },
+          {
+            "question": "What happens if server allocation succeeds but its response is lost?",
+            "response": "Reconcile by match ID and reservation version. Attach at most one allocation to the still-pending match. Reject stale versions and reclaim unused servers after verifying no committed assignment references them."
+          }
+        ],
+        "verify": "Load-test a large pool with overlapping proposals and player cancellations. Force allocation timeouts after server commitment. Check wait and skill spread while asserting one valid assignment per player."
+      }
     }
   },
   "systems": [
@@ -5401,53 +5579,109 @@
         "Explain how to compare error rates and latency for stable and candidate traffic.",
         "Describe how a restart or a delayed worker affects promotion and rollback."
       ]
+    },
+    {
+      "id": "multiplayer-matchmaking",
+      "title": "Design a multiplayer matchmaking service",
+      "topic": "Skill matching and exclusive player assignment",
+      "tag": "Advanced",
+      "scenario": "Build matchmaking for a four-player online game. Players can join or cancel a ranked queue and get a connection assignment when a match is ready. Aim for a 30-second p95 wait in busy region and mode pools, while enforcing a firm latency limit and keeping opponents reasonably close in skill. A player must have at most one active match. Explain what happens when two workers pick the same player, or a game server is allocated but the worker times out.",
+      "guide": [
+        "Clarify which constraints can widen with wait time and which are fixed.",
+        "Trace four players from queue admission to a committed match assignment.",
+        "Say which store decides whether a player is still eligible if discovery data lags.",
+        "Describe how you reconcile an uncertain game server allocation without giving players two assignments."
+      ]
     }
   ],
   "trend": {
-    "title": "Give data agents verified business definitions",
-    "intro": "The December 2 AWS engineering post highlights AWS Context, which can supply agents with metric definitions and verified queries grounded in company data. A schema can tell an agent where the subscription records live. An approved definition tells it what counts as an active subscriber.",
+    "title": "Rehearse agent-authored migrations on disposable database branches",
+    "intro": "AWS’s December 2 preview of Aurora PostgreSQL database branching gives each test an isolated writable endpoint backed by copy-on-write storage. Teams can give an agent or a pull request an independent place to test schema changes and application queries.",
     "points": [
       {
-        "title": "Make the definition explicit",
-        "text": "Write down the metric’s owner, formula, exclusions, time zone, and authoritative source. If active subscribers includes only paid accounts at the daily cutoff and excludes trials, put those rules in a reviewed definition and keep a small verified query with it."
+        "title": "Pin the starting state for each test",
+        "text": "Start each attempt from a versioned, approved seed with realistic row counts and edge cases. Use sanitized data when the task does not need customer records. Give the job access to its own endpoint and record the seed version with the result."
       },
       {
-        "title": "Record which definition the agent used",
-        "text": "Retrieve the approved definition and check access to the underlying data before running a query. Record the definition version, source, and query or result reference. If the question could mean two different metrics, ask which definition the user wants."
+        "title": "Test the migration under realistic application behavior",
+        "text": "Apply the proposed migration on the branch. Run old and new application versions where a rolling deploy requires both. Check invariants such as null handling and index use, and exercise concurrent writes to see how long the migration blocks them."
       },
       {
-        "title": "Test meaning as well as valid SQL",
-        "text": "Use a small fixture with a free trial, a canceled subscription, and a paid account near the cutoff. Check that the agent returns the reviewed total, applies user permissions, and cites the right definition. Repeat the cases when data or definitions change."
+        "title": "Promote the reviewed script through normal deployment",
+        "text": "Save test results with the migration commit. Clean up the test branch when finished. Keep production rollout separate and use production monitoring for real lock durations and load. The branch has its own compute and does not reproduce all production traffic or timing."
       }
     ],
-    "sourceTitle": "AWS · How agents use data and business context",
-    "sourceUrl": "https://aws.amazon.com/blogs/aws/aws-helps-agents-do-more-with-your-data/",
-    "readingTitle": "AWS Context · Questions over structured data",
-    "readingUrl": "https://docs.aws.amazon.com/context/latest/userguide/how-aws-context-answers-questions-over-structured-data.html",
-    "readingSummary": "Explains how verified queries and metric definitions help answer questions over structured data when different calculations are plausible.",
+    "sourceTitle": "AWS · Aurora PostgreSQL database branching preview",
+    "sourceUrl": "https://aws.amazon.com/about-aws/whats-new/2026/12/aurora-postgresql-branching-preview/",
+    "readingTitle": "Amazon Aurora · How database branches work",
+    "readingUrl": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-branching-how-it-works.html",
+    "readingSummary": "Explains copy-on-write storage, separate compute and endpoints, and the access settings a branch inherits.",
     "sources": [
       {
-        "title": "AWS News Blog · How agents use data and business context (December 2)",
-        "url": "https://aws.amazon.com/blogs/aws/aws-helps-agents-do-more-with-your-data/",
-        "note": "Presents AWS Context as a shared way to supply agents with business definitions and data context."
+        "title": "AWS · Database branching preview (December 2)",
+        "url": "https://aws.amazon.com/about-aws/whats-new/2026/12/aurora-postgresql-branching-preview/",
+        "note": "Announces per-task writable branches for development and migration testing."
       },
       {
-        "title": "AWS Context · Questions over structured data",
-        "url": "https://docs.aws.amazon.com/context/latest/userguide/how-aws-context-answers-questions-over-structured-data.html",
-        "note": "Describes when to add verified queries and metric definitions for calculations that can be misinterpreted."
+        "title": "Amazon Aurora · How database branches work",
+        "url": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-branching-how-it-works.html",
+        "note": "Documents storage sharing, isolated compute, and inherited connectivity and security."
       },
       {
-        "title": "AWS Context · Building and curating context",
-        "url": "https://docs.aws.amazon.com/context/latest/userguide/building-and-curating-context.html",
-        "note": "Describes curation policies for the material that reaches an agent context."
+        "title": "Amazon Aurora · Using database branches",
+        "url": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-branching.html",
+        "note": "Identifies the supported PostgreSQL versions and regions and describes the preview as intended for development and testing."
       }
     ],
-    "reviewSummary": "The December 2 AWS post and developer guide describe a concrete way to supply agents with verified metric definitions and query examples. The new briefing covers how to review, version, and test those definitions. Product documentation establishes availability of the mechanism. Correctness still needs evaluation on the team’s own business questions.",
-    "reviewed": "2026-12-03",
-    "updated": "2026-12-03"
+    "reviewSummary": "The review found a new way to give a migration test its own writable database. The release and guide establish what the preview isolates. Query plans, lock duration, and throughput measured on a branch still need to be checked under the production rollout’s conditions.",
+    "reviewed": "2026-12-04",
+    "updated": "2026-12-04"
   },
-  "featuredSystemId": "progressive-deployment",
+  "featuredSystemId": "multiplayer-matchmaking",
   "trendHistory": [
+    {
+      "title": "Give data agents verified business definitions",
+      "intro": "The December 2 AWS engineering post highlights AWS Context, which can supply agents with metric definitions and verified queries grounded in company data. A schema can tell an agent where the subscription records live. An approved definition tells it what counts as an active subscriber.",
+      "points": [
+        {
+          "title": "Make the definition explicit",
+          "text": "Write down the metric’s owner, formula, exclusions, time zone, and authoritative source. If active subscribers includes only paid accounts at the daily cutoff and excludes trials, put those rules in a reviewed definition and keep a small verified query with it."
+        },
+        {
+          "title": "Record which definition the agent used",
+          "text": "Retrieve the approved definition and check access to the underlying data before running a query. Record the definition version, source, and query or result reference. If the question could mean two different metrics, ask which definition the user wants."
+        },
+        {
+          "title": "Test meaning as well as valid SQL",
+          "text": "Use a small fixture with a free trial, a canceled subscription, and a paid account near the cutoff. Check that the agent returns the reviewed total, applies user permissions, and cites the right definition. Repeat the cases when data or definitions change."
+        }
+      ],
+      "sourceTitle": "AWS · How agents use data and business context",
+      "sourceUrl": "https://aws.amazon.com/blogs/aws/aws-helps-agents-do-more-with-your-data/",
+      "readingTitle": "AWS Context · Questions over structured data",
+      "readingUrl": "https://docs.aws.amazon.com/context/latest/userguide/how-aws-context-answers-questions-over-structured-data.html",
+      "readingSummary": "Explains how verified queries and metric definitions help answer questions over structured data when different calculations are plausible.",
+      "sources": [
+        {
+          "title": "AWS News Blog · How agents use data and business context (December 2)",
+          "url": "https://aws.amazon.com/blogs/aws/aws-helps-agents-do-more-with-your-data/",
+          "note": "Presents AWS Context as a shared way to supply agents with business definitions and data context."
+        },
+        {
+          "title": "AWS Context · Questions over structured data",
+          "url": "https://docs.aws.amazon.com/context/latest/userguide/how-aws-context-answers-questions-over-structured-data.html",
+          "note": "Describes when to add verified queries and metric definitions for calculations that can be misinterpreted."
+        },
+        {
+          "title": "AWS Context · Building and curating context",
+          "url": "https://docs.aws.amazon.com/context/latest/userguide/building-and-curating-context.html",
+          "note": "Describes curation policies for the material that reaches an agent context."
+        }
+      ],
+      "reviewSummary": "The December 2 AWS post and developer guide describe a concrete way to supply agents with verified metric definitions and query examples. The new briefing covers how to review, version, and test those definitions. Product documentation establishes availability of the mechanism. Correctness still needs evaluation on the team’s own business questions.",
+      "reviewed": "2026-12-03",
+      "updated": "2026-12-03"
+    },
     {
       "title": "Measure agent cost per successful task",
       "intro": "AWS’s December 1 AgentCore announcement adds preview cost estimates at session, trace, and span level. That makes it easier to see which model call, tool, or retry drove a costly run. Connect those estimates to whether the user’s task actually succeeded before deciding where to optimize.",
