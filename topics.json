@@ -3752,35 +3752,37 @@
     {
       "id": "tries",
       "title": "Tries and prefix search",
-      "subtitle": "Share prefixes across words for fast lookup.",
-      "summary": "A trie stores characters along paths, so common prefixes share nodes and prefix queries stop early.",
+      "subtitle": "Follow a word one letter at a time through a shared tree.",
+      "summary": "A trie shares the same path for words with the same beginning. A flag tells you when a path is also a complete stored word.",
       "principles": [
-        "Each edge represents a character.",
-        "Mark word endings separately from prefix nodes.",
-        "Use a child map when the alphabet is not fixed."
+        "Follow one child link per character. Create a child only when insertion reaches a missing link.",
+        "A path answers a prefix query. An exact query also needs an end-of-word flag.",
+        "Stop a search at a missing edge. No stored word can start with that path."
       ],
       "conceptFrames": {
         "items": [
-          "c",
-          "a",
           "t",
-          "r"
+          "e",
+          "a",
+          "m",
+          "o"
         ],
         "frames": [
           {
             "active": [
               0
             ],
-            "caption": "Observe the current state: c.",
-            "state": "c"
+            "state": "Root → t",
+            "caption": "Start inserting tea. Add its first character under the empty root."
           },
           {
             "active": [
               0,
-              1
+              1,
+              2
             ],
-            "caption": "Apply the pattern and update the stored state: a.",
-            "state": "a"
+            "state": "Root → t → e → a★",
+            "caption": "Follow e and a, creating the links. The star marks the end of a stored word."
           },
           {
             "active": [
@@ -3789,8 +3791,33 @@
               2,
               3
             ],
-            "caption": "The invariant leads to the result: r.",
-            "state": "r"
+            "state": "Root → t → e → a★ → m★",
+            "caption": "Insert team. Reuse the three existing letters and add m. Both a and m have terminal flags on this path."
+          },
+          {
+            "active": [
+              0,
+              4
+            ],
+            "state": "t branches to e and o★",
+            "caption": "Insert to. Keep the shared t and create a second child under it."
+          },
+          {
+            "active": [
+              0,
+              1
+            ],
+            "state": "Path te exists. Terminal: false",
+            "caption": "Follow t then e. A prefix query succeeds here. An exact query for te fails."
+          },
+          {
+            "active": [
+              0,
+              1,
+              2
+            ],
+            "state": "Path tea exists. Terminal: true",
+            "caption": "Follow one more letter. The a node is marked, so exact lookup for tea succeeds."
           }
         ]
       },
@@ -3801,37 +3828,81 @@
           "number": 208,
           "url": "https://leetcode.com/problems/implement-trie-prefix-tree/",
           "prompt": "Support insert, exact search, and prefix search.",
-          "why": "Follow one edge per character; distinguish a complete word from a shared prefix.",
+          "why": "Use the same character traversal for both queries. Exact search also checks whether the last node is terminal.",
           "visual": {
             "items": [
               "c",
               "a",
+              "p",
+              "e",
               "t",
               "r"
             ],
             "frames": [
               {
                 "active": [
-                  0
-                ],
-                "caption": "Identify the state relevant to Implement Trie (Prefix Tree).",
-                "state": "c"
-              },
-              {
-                "active": [
-                  1
-                ],
-                "caption": "Follow one edge per character; distinguish a complete word from a shared prefix.",
-                "state": "a"
-              },
-              {
-                "active": [
+                  0,
+                  1,
                   2
                 ],
-                "caption": "Apply the same invariant to complete Implement Trie (Prefix Tree).",
-                "state": "r"
+                "state": "Insert cap. Path: c → a → p★",
+                "caption": "Create cap and mark the end."
+              },
+              {
+                "active": [
+                  2,
+                  3
+                ],
+                "state": "Insert cape. p★ → e★",
+                "caption": "Extend the existing p node with e. The marker on p stays in place."
+              },
+              {
+                "active": [
+                  1,
+                  4
+                ],
+                "state": "Insert cat. a has children p★ and t★",
+                "caption": "Reuse ca and add a second branch."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "startsWith(\"ca\"): true. search(\"ca\"): false",
+                "caption": "Both queries reach a. It is an existing prefix and is unmarked."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2
+                ],
+                "state": "search(\"cap\"): true",
+                "caption": "The p node is marked as a word end and still leads to e."
+              },
+              {
+                "active": [
+                  1,
+                  5
+                ],
+                "state": "search(\"car\"): false",
+                "caption": "There is no r link from the a node."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Insert cap, cape, and cat. Then try startsWith(\"ca\"), search(\"ca\"), search(\"cap\"), and search(\"car\").",
+            "output": "True, False, True, False.",
+            "steps": [
+              "Insert cap by creating c, a, and p along a path and marking p.",
+              "Insert cape by reusing that path and adding e beneath p. Insert cat by reusing c and a and adding t beside p.",
+              "The c → a path exists, so startsWith(\"ca\") succeeds. Its last node is unmarked, so search(\"ca\") fails.",
+              "Search for cap ends at a marked node, even though that node has a child. Search for car fails at the missing r edge."
+            ],
+            "whyItWorks": "A path exists exactly when some inserted word has those initial characters. A terminal flag records the independent fact that the path itself is one of the inserted words.",
+            "cost": "Insertion and either lookup take O(L) expected time for a string of length L with hash-map children. All nodes together use at most O(S) space for S inserted characters.",
+            "pitfall": "A node can be terminal and still have children. Testing whether a node is a leaf would make cap fail after inserting cape."
           }
         },
         {
@@ -3840,7 +3911,7 @@
           "number": 212,
           "url": "https://leetcode.com/problems/word-search-ii/",
           "prompt": "Find dictionary words in a character grid.",
-          "why": "A trie lets each grid path prune itself as soon as its prefix is absent.",
+          "why": "Search the board and trie together. A missing trie link proves that no target word can extend the current path.",
           "visual": {
             "items": [
               "c",
@@ -3853,24 +3924,66 @@
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Word Search II.",
-                "state": "c"
+                "state": "Board: ca / tr. Path: c",
+                "caption": "Tile indices 0 and 1 form the top row. Start with c at index 0."
               },
               {
                 "active": [
+                  0,
                   1
                 ],
-                "caption": "A trie lets each grid path prune itself as soon as its prefix is absent.",
-                "state": "a"
+                "state": "Path: ca. Found: [ca]",
+                "caption": "Move right to a. The trie marks ca as a complete word, and longer words share that path."
               },
               {
                 "active": [
+                  0,
+                  1,
+                  3
+                ],
+                "state": "Path: car. Found: [ca, car]",
+                "caption": "From a, move down to r and record car."
+              },
+              {
+                "active": [
+                  0,
+                  1,
                   2
                 ],
-                "caption": "Apply the same invariant to complete Word Search II.",
-                "state": "r"
+                "state": "Back at ca. Reusing c and diagonal t are disallowed",
+                "caption": "The current path already used c. The t cell is diagonal from a, so it cannot provide cat."
+              },
+              {
+                "active": [
+                  0,
+                  2
+                ],
+                "state": "Candidate ct. Trie edge missing",
+                "caption": "Return to c and try its lower neighbor t. The prefix is missing, so prune the branch."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  3
+                ],
+                "state": "Result: [ca, car]",
+                "caption": "No other cell can start one of the target words."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Board rows [\"ca\", \"tr\"]. Target words [\"ca\", \"car\", \"cat\", \"caca\"].",
+            "output": "[\"ca\", \"car\"] in either order.",
+            "steps": [
+              "Insert the targets into the trie. Start at the top-left c, then go right to a. This reaches the marked word ca.",
+              "Continue downward from a to r. The trie marks car too, so save it.",
+              "Backtrack. From a, you cannot reuse the c from the current path, and t is diagonal. Therefore neither caca nor cat can finish here.",
+              "Explore the other branch c → t. The trie has no ct prefix, so stop immediately. Other start cells have no matching first letter."
+            ],
+            "whyItWorks": "Each recursive call tracks a legal cell path and its corresponding trie node. Without a matching prefix, any extension fails. A marked node gives a word, and continuing from it can still find longer words.",
+            "cost": "Building the trie takes O(S) expected time and space for S target characters. A loose search bound is O(R × C × 4ᴰ) for R rows, C columns, and max path length D, with O(D) path space.",
+            "pitfall": "Mark cells only for the current path and restore them on return. Save each found word once. Keep searching through marked nodes when they have children."
           }
         },
         {
@@ -3879,40 +3992,83 @@
           "number": 648,
           "url": "https://leetcode.com/problems/replace-words/",
           "prompt": "Replace words with their shortest dictionary root.",
-          "why": "Walk the trie and stop at the first terminal node to get the shortest root.",
+          "why": "Follow each word from the root and stop at the first marked prefix. Each step adds one character, so the first match is the shortest.",
           "visual": {
             "items": [
-              "c",
-              "a",
-              "t",
-              "r"
+              "bears",
+              "chase",
+              "caterpillars"
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Replace Words.",
-                "state": "c"
+                "state": "bears → be. Output so far: be",
+                "caption": "The first terminal is be. Stop before reaching the longer root bear."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "Walk the trie and stop at the first terminal node to get the shortest root.",
-                "state": "a"
+                "state": "chase → chase. Output so far: be chase",
+                "caption": "The c → h edge is absent. There is no dictionary root for chase."
               },
               {
                 "active": [
                   2
                 ],
-                "caption": "Apply the same invariant to complete Replace Words.",
-                "state": "r"
+                "state": "caterpillars → cat. Result: be chase cat",
+                "caption": "Follow c → a → t and stop at cat."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "Dictionary [\"be\", \"bear\", \"cat\"] and sentence \"bears chase caterpillars\".",
+            "output": "\"be chase cat\".",
+            "steps": [
+              "Build the trie. Mark be and bear on the same branch and mark cat on another.",
+              "For bears, follow b → e. The e node ends be, so stop there and use be.",
+              "For chase, c exists but the next character h does not. Keep chase as it was.",
+              "For caterpillars, follow c → a → t. The t node ends cat, so use cat."
+            ],
+            "whyItWorks": "A walk sees prefixes in increasing length. The first marked node is the shortest dictionary root for that word.",
+            "cost": "O(S + T) expected time for S dictionary characters and T characters in the sentence using hash-map children. The trie uses O(S) space, plus the output.",
+            "pitfall": "Start each word at the empty root. Use the first terminal, even if a longer matching root is present. Keep words with no terminal match."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Picture a directory where each folder is a letter. Tea and team share the folders t, e, and a. Team continues through the m folder. Marking tea as a word lets the tree store it in the same place where the longer word passes through.",
+        "terms": [
+          {
+            "term": "Prefix",
+            "definition": "The beginning of a word. The strings t, te, and tea are all prefixes of team."
+          },
+          {
+            "term": "Trie",
+            "definition": "A tree that represents words as paths, with one character on each link. Start every lookup at the empty root."
+          },
+          {
+            "term": "Child map",
+            "definition": "A dictionary from the next character to its node. Each node has its own map."
+          },
+          {
+            "term": "Terminal flag",
+            "definition": "A marker that says the path to this node forms a complete word, even when the node has children."
+          }
+        ],
+        "steps": [
+          "Start at the root. For each character of a new word, reuse the matching child or create one if it is missing.",
+          "At the end of insertion, mark the final node as terminal. Keep any existing children.",
+          "To search, follow each character from the root. A missing link means failure.",
+          "For prefix search, a complete path is enough. For exact search, check its terminal flag. Both operations take O(L) time for L characters with expected constant-time child lookups."
+        ],
+        "check": {
+          "question": "The trie stores tea, team, and to. What should startsWith(\"te\"), search(\"te\"), and search(\"tea\") return?",
+          "answer": "True, False, and True. The path te exists without a terminal flag. The next node for a is marked as the end of tea and also has a child for m."
+        }
+      }
     },
     {
       "id": "union-find",
@@ -6655,5 +6811,5 @@
       }
     }
   ],
-  "featuredTopicId": "greedy-intervals"
+  "featuredTopicId": "tries"
 }
