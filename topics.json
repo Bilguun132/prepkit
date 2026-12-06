@@ -4072,37 +4072,22 @@
     },
     {
       "id": "union-find",
-      "title": "Union find",
-      "subtitle": "Maintain connected components as edges arrive.",
-      "summary": "Disjoint-set union answers connectivity queries efficiently by joining component roots.",
+      "title": "Union-find (disjoint sets)",
+      "subtitle": "Track which items belong together as new connections arrive.",
+      "summary": "Start with one group per item. Follow parent pointers to identify a group and link two roots when a new connection joins different groups.",
       "principles": [
-        "Find each node’s representative root.",
-        "Union roots only when they differ.",
-        "Path compression and union by size keep operations nearly constant time."
+        "Two items belong to the same group exactly when find returns the same root for both.",
+        "Union by size attaches the smaller group’s root to the larger group’s root. Update the size at the surviving root.",
+        "Path compression points visited nodes directly at the root during find. It shortens future searches without changing group membership."
       ],
       "conceptFrames": {
         "items": [
-          "0—1",
-          "1—2",
-          "3—4",
-          "2—3"
+          "A",
+          "B",
+          "C",
+          "D"
         ],
         "frames": [
-          {
-            "active": [
-              0
-            ],
-            "caption": "Observe the current state: {0,1,2,3,4}.",
-            "state": "{0,1,2,3,4}"
-          },
-          {
-            "active": [
-              0,
-              1
-            ],
-            "caption": "Apply the pattern and update the stored state: {0,1,2,3,4}.",
-            "state": "{0,1,2,3,4}"
-          },
           {
             "active": [
               0,
@@ -4110,8 +4095,49 @@
               2,
               3
             ],
-            "caption": "The invariant leads to the result: {0,1,2,3,4}.",
-            "state": "{0,1,2,3,4}"
+            "state": "Groups: {A} {B} {C} {D}. Count: 4",
+            "caption": "Each item starts as its own root."
+          },
+          {
+            "active": [
+              0,
+              1
+            ],
+            "state": "B → A. Groups: {A,B} {C} {D}. Count: 3",
+            "caption": "Union A with B. In this tie, choose A as the new representative."
+          },
+          {
+            "active": [
+              2,
+              3
+            ],
+            "state": "D → C. Groups: {A,B} {C,D}. Count: 2",
+            "caption": "Union C with D. Choose C as the representative."
+          },
+          {
+            "active": [
+              1,
+              2
+            ],
+            "state": "C → A. Groups: {A,B,C,D}. Count: 1",
+            "caption": "Union B with C. Find B’s root A and C’s root C. Both groups have size 2, so attach C to A. D still points to C."
+          },
+          {
+            "active": [
+              3,
+              2,
+              0
+            ],
+            "state": "Find(D): D → C → A becomes D → A",
+            "caption": "Find returns A. Path compression changes D’s direct parent from C to A."
+          },
+          {
+            "active": [
+              1,
+              3
+            ],
+            "state": "Find(B) = Find(D) = A. Count: 1",
+            "caption": "A new link from B to D would stay inside the same group."
           }
         ]
       },
@@ -4122,37 +4148,67 @@
           "number": 547,
           "url": "https://leetcode.com/problems/number-of-provinces/",
           "prompt": "Count connected groups in an adjacency matrix.",
-          "why": "Union directly connected cities; the remaining roots are provinces.",
+          "why": "A 1 above the diagonal represents one direct connection. Each successful union joins two previously separate provinces.",
           "visual": {
             "items": [
-              "0—1",
-              "1—2",
-              "3—4",
-              "2—3"
+              "(0,1) = 1",
+              "(0,2) = 0",
+              "(0,3) = 0",
+              "(1,2) = 1",
+              "(1,3) = 0",
+              "(2,3) = 0"
             ],
             "frames": [
+              {
+                "active": [],
+                "state": "Groups: {0} {1} {2} {3}. Count: 4",
+                "caption": "Scan the upper triangle of the matrix, excluding its diagonal."
+              },
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Number of Provinces.",
-                "state": "{0,1,2,3,4}"
+                "state": "Groups: {0,1} {2} {3}. Count: 3",
+                "caption": "Connect cities 0 and 1."
               },
               {
                 "active": [
-                  1
-                ],
-                "caption": "Union directly connected cities; the remaining roots are provinces.",
-                "state": "{0,1,2,3,4}"
-              },
-              {
-                "active": [
+                  1,
                   2
                 ],
-                "caption": "Apply the same invariant to complete Number of Provinces.",
-                "state": "{0,1,2,3,4}"
+                "state": "Groups: {0,1} {2} {3}. Count: 3",
+                "caption": "Both entries are zero, so there is no direct link to add."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "Groups: {0,1,2} {3}. Count: 2",
+                "caption": "City 1 already has root 0, so union adds city 2 to the whole group."
+              },
+              {
+                "active": [
+                  4,
+                  5
+                ],
+                "state": "Groups: {0,1,2} {3}. Result: 2",
+                "caption": "City 3 has no connection to the other groups and stays separate."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "isConnected = [[1,1,0,0],[1,1,1,0],[0,1,1,0],[0,0,0,1]]. City labels are 0 through 3.",
+            "output": "2 provinces, {0,1,2} and {3}.",
+            "steps": [
+              "Start with four cities and four groups. Only scan entries with row < column. The opposite entry repeats the same link, and the diagonal points each city at itself.",
+              "Entry (0,1) is 1. Union 0 and 1 and decrease the count to 3. Entries (0,2) and (0,3) are 0.",
+              "Entry (1,2) is 1. Find the root of 1 first, so the entire {0,1} group joins {2}. The count becomes 2.",
+              "The last two checked entries are 0. City 3 never joins another city and counts as its own province.",
+              "Quick check. What if (0,2) and (2,0) also become 1? The answer stays 2. Those cities were already connected through city 1."
+            ],
+            "whyItWorks": "After each matrix entry, the groups describe all paths made from links seen so far. A direct link between separate groups lets every member of both groups reach the others.",
+            "cost": "Inspect O(n²) matrix entries. With both optimizations, unions take O(α(n)) amortized time each, where α grows so slowly it is effectively constant at interview scales. The parent and size arrays use O(n) extra space.",
+            "pitfall": "Decrease the count only when roots differ. A link within a group changes nothing."
           }
         },
         {
@@ -4161,37 +4217,66 @@
           "number": 684,
           "url": "https://leetcode.com/problems/redundant-connection/",
           "prompt": "Find the edge that creates a cycle in a tree plus one edge.",
-          "why": "An edge is redundant when its endpoints already have the same representative.",
+          "why": "A link between items that already share a root closes a cycle. With one extra edge in the input, this is the last edge on the unique cycle.",
           "visual": {
             "items": [
-              "0—1",
-              "1—2",
-              "3—4",
-              "2—3"
+              "[1,2]",
+              "[2,3]",
+              "[3,4]",
+              "[1,4]",
+              "[4,5]"
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Redundant Connection.",
-                "state": "{0,1,2,3,4}"
+                "state": "Groups: {1,2} {3} {4} {5}",
+                "caption": "The first edge joins two isolated nodes."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "An edge is redundant when its endpoints already have the same representative.",
-                "state": "{0,1,2,3,4}"
+                "state": "Groups: {1,2,3} {4} {5}",
+                "caption": "Find(2) returns 1. Attach root 3 to it."
               },
               {
                 "active": [
                   2
                 ],
-                "caption": "Apply the same invariant to complete Redundant Connection.",
-                "state": "{0,1,2,3,4}"
+                "state": "Groups: {1,2,3,4} {5}",
+                "caption": "Find(3) returns 1. Attach root 4 too."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "Find(1) = Find(4) = 1. Result: [1,4]",
+                "caption": "The path through 2 and 3 already connects the endpoints. This edge closes the only cycle."
+              },
+              {
+                "active": [
+                  4
+                ],
+                "state": "After removing [1,4]: 1—2—3—4—5",
+                "caption": "For verification, add the remaining edge to node 5. The result is a tree."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "edges = [[1,2],[2,3],[3,4],[1,4],[4,5]].",
+            "output": "[1,4].",
+            "steps": [
+              "Start with five isolated nodes. Add [1,2] to form {1,2}.",
+              "Add [2,3] and then [3,4]. The connected nodes now form {1,2,3,4}.",
+              "Before adding [1,4], both endpoints already share root 1. The path 1 → 2 → 3 → 4 exists, so [1,4] would close a cycle.",
+              "Return [1,4]. The later edge [4,5] can connect the isolated node 5, so the remaining graph is a tree.",
+              "Quick check. If [1,4] appeared first and [3,4] later, which edge would you remove? Remove [3,4], the last edge of the cycle in that order."
+            ],
+            "whyItWorks": "An edge creates a cycle exactly when its endpoints already have a path between them. The input has one cycle. By scanning edges in order, the last edge of that cycle is the one whose endpoints are already connected.",
+            "cost": "For n nodes and n edges, time is O(n α(n)) and extra space is O(n). The inverse Ackermann factor α(n) reflects the nearly constant average cost of finding and merging roots.",
+            "pitfall": "Process edges in input order to respect the tie-break rule. Compare the roots, which can be several parent hops away."
           }
         },
         {
@@ -4200,40 +4285,112 @@
           "number": 721,
           "url": "https://leetcode.com/problems/accounts-merge/",
           "prompt": "Combine accounts that share an email.",
-          "why": "Union accounts through their email ownership, then group emails by root.",
+          "why": "Use account indices as nodes. Shared emails connect accounts, including accounts joined indirectly through a third one.",
           "visual": {
             "items": [
-              "0—1",
-              "1—2",
-              "3—4",
-              "2—3"
+              "0: a, b",
+              "1: c, d",
+              "2: b, c",
+              "3: x"
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "Identify the state relevant to Accounts Merge.",
-                "state": "{0,1,2,3,4}"
+                "state": "a → 0, b → 0",
+                "caption": "The tiles abbreviate @x.co. Account 0 is the first owner of a and b."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "Union accounts through their email ownership, then group emails by root.",
-                "state": "{0,1,2,3,4}"
+                "state": "c → 1, d → 1. Groups: {0} {1} {2} {3}",
+                "caption": "Account 1 supplies two new emails."
               },
               {
                 "active": [
+                  0,
                   2
                 ],
-                "caption": "Apply the same invariant to complete Accounts Merge.",
-                "state": "{0,1,2,3,4}"
+                "state": "Repeat b. Groups: {0,2} {1} {3}",
+                "caption": "Account 2 shares b with account 0. Join their roots."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2
+                ],
+                "state": "Repeat c. Groups: {0,1,2} {3}",
+                "caption": "Account 2 also shares c with account 1. That connects accounts 0 and 1 indirectly."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "x → 3. Groups: {0,1,2} {3}",
+                "caption": "Account 3 has no shared email and stays separate."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2,
+                  3
+                ],
+                "state": "Sam: [a, b, c, d] and Sam: [x]",
+                "caption": "Collect unique emails by final root, sort each group, then attach the names."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "accounts = [[\"Sam\",\"a@x.co\",\"b@x.co\"],[\"Sam\",\"c@x.co\",\"d@x.co\"],[\"Sam\",\"b@x.co\",\"c@x.co\"],[\"Sam\",\"x@x.co\"]].",
+            "output": "[[\"Sam\",\"a@x.co\",\"b@x.co\",\"c@x.co\",\"d@x.co\"],[\"Sam\",\"x@x.co\"]] in either group order.",
+            "steps": [
+              "Walk through accounts by index. Record one owner index for each distinct email. Accounts 0 and 1 initially share no emails.",
+              "At account 2, b@x.co already has owner 0. Union accounts 2 and 0. Then c@x.co already has owner 1, so union accounts 2 and 1.",
+              "Account 3 has a new email. It stays separate even though its name is also Sam.",
+              "For each unique email, find its original owner’s final root. Collect emails by that root, sort them, and prepend the account name.",
+              "Quick check. If account 2 were removed, how many groups would remain? Three. Accounts 0 and 1 no longer share an email or an indirect link, and account 3 still stands alone."
+            ],
+            "whyItWorks": "Connecting each new occurrence of an email to its first owner puts all accounts with that email in the same group. Union-find also captures indirect links. Looking up final roots groups all emails after those links have been processed.",
+            "cost": "For A accounts, E email occurrences, and U unique emails, use O(A + E α(A) + U log U) expected time with hash-table lookups, treating email comparisons as constant for bounded strings. Extra space is O(A + U).",
+            "pitfall": "Use shared emails as evidence. Names can repeat across distinct users. Group by final roots after finishing all unions."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Imagine four people at separate tables. When two people discover a connection, their whole tables join. Each table has a representative. To tell whether people are already at the same table, follow their parent pointers to the representative and compare.",
+        "terms": [
+          {
+            "term": "Connected component",
+            "definition": "A group where members can reach each other through a chain of links. A person with no links is also a group."
+          },
+          {
+            "term": "Parent pointer and root",
+            "definition": "Each item points to a parent. Following pointers reaches an item that points to itself. That root represents the whole group."
+          },
+          {
+            "term": "Find",
+            "definition": "Follow parent pointers to return the root for an item. Path compression points the items you passed directly at that root."
+          },
+          {
+            "term": "Union by size",
+            "definition": "Find both roots. If they differ, attach the smaller group’s root to the larger group’s root. Pick either root when the sizes tie."
+          }
+        ],
+        "steps": [
+          "Start with each item as its own parent, with group size 1.",
+          "For a new link, find the root on each end. Equal roots mean the endpoints are already connected.",
+          "For different roots, point the smaller root at the larger and add their sizes at the surviving root. This joins every member of the two groups and decreases the group count by one.",
+          "When finding a root, shorten the path by pointing visited nodes directly there. With both optimizations, operations average nearly constant time over a long sequence. The parent and size arrays use space proportional to the number of items."
+        ],
+        "check": {
+          "question": "A points to itself, B points to A, C points to A, and D points to C. What happens when you find D and then try to union B with D?",
+          "answer": "Find returns A and can shorten D’s path to D → A. B also has root A, so union leaves the group count and size unchanged."
+        }
+      }
     },
     {
       "id": "monotonic-stack",
@@ -6811,5 +6968,5 @@
       }
     }
   ],
-  "featuredTopicId": "tries"
+  "featuredTopicId": "union-find"
 }

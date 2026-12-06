@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-05T08:05:10+08:00",
+  "lastUpdated": "2026-12-06T08:07:07+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -5219,6 +5219,187 @@
         ],
         "verify": "Race overlapping transactions, retry after a lost reply, and move one occurrence into a conflict. Check that the original booking survives a rejected move and weekly starts retain local time across daylight-saving changes."
       }
+    },
+    "remote-build-execution": {
+      "intro": "Keep the action’s execution record in a durable operation store. Keep shared bytes in a content-addressable store and use a separate cache to look up old results by action identity.",
+      "sections": [
+        {
+          "title": "Define the contract",
+          "body": "The client owns the build graph and submits independent actions as their dependencies become available. The service accepts actions, returns an operation ID, and exposes status and output references. Scope the first version to one region, isolated compile and test workers, and explicit per-project access. Actions may write their declared outputs inside the sandbox. Uploading a release or calling an external service belongs outside this retryable worker pool."
+        },
+        {
+          "title": "Identify the action and its artifacts",
+          "body": "Give each immutable file or directory record a digest of its bytes and size. A directory record includes child names, metadata, and digests, so a change deep in the input tree changes the root digest. Hash a consistently encoded action descriptor containing the input root, command including environment and declared outputs, execution platform and pinned toolchain identity, and timeout. Scope lookups to the project’s authorized cache namespace. A file digest identifies its bytes. The action digest identifies what computation to run, and the action cache maps that digest to a result manifest of output file digests and exit status."
+        },
+        {
+          "title": "Serve a hit and execute a miss",
+          "body": "Ask the artifact service which input blobs it lacks and upload those. After validating the descriptor and access, check the action cache. Return a hit only with usable output references and extend their retention for the download window. Otherwise treat the response as a miss. For a miss, create a queued operation, then let a compatible worker claim it. Materialize declared inputs in a fresh sandbox with the pinned toolchain. Capture stdout, stderr, exit status, and declared outputs. Upload verified blobs before marking the operation complete. Publish an action-cache mapping only for an eligible successful result from a trusted worker."
+        },
+        {
+          "title": "Recover when a worker stops responding",
+          "body": "Claim a queued operation with a transaction that sets an attempt number and lease expiration. Heartbeat while executing. On expiration, a scheduler requeues the operation and caps retries for infrastructure failures. A result can become visible only if a conditional completion update still matches the active attempt and unexpired lease. Update the operation and optional cache mapping in one metadata transaction. A late worker may have uploaded immutable blobs, but it cannot replace the result. If a client loses its status stream, it rejoins using the operation ID. Ordinary test failures are returned to the client with logs."
+        },
+        {
+          "title": "Manage references, contention, and verification",
+          "body": "Keep input references live while an operation is queued or running. Keep completed results for the status and download window and retain active cache references as a group. Give new uploads a grace window, and coordinate garbage collection with the metadata used for pinning, so files cannot be deleted while a result is becoming visible. Coalesce equivalent cache misses within a namespace only for eligible actions. Limit per-project concurrency and use queue age per platform and worker utilization to decide where to add capacity. Compare output digests from two clean runs, change a pinned compiler, and kill a worker before it publishes. Verify one current result and a miss when an old cache entry can no longer be downloaded."
+        }
+      ],
+      "board": [
+        {
+          "title": "Find an existing result",
+          "steps": [
+            {
+              "name": "Build client",
+              "detail": "Hashes declared inputs, command, and pinned toolchain."
+            },
+            {
+              "name": "Execution API",
+              "detail": "Authorizes the request and checks the action cache.",
+              "stackIds": [
+                "remote-api"
+              ]
+            },
+            {
+              "name": "Action cache and artifact store",
+              "detail": "Resolve output digests and protect the download window.",
+              "stackIds": [
+                "artifact-store"
+              ]
+            },
+            {
+              "name": "Build client",
+              "detail": "Downloads and verifies the output bytes by digest."
+            }
+          ]
+        },
+        {
+          "title": "Run a cache miss",
+          "steps": [
+            {
+              "name": "Build client",
+              "detail": "Uploads missing input blobs and submits the action.",
+              "stackIds": [
+                "remote-api",
+                "artifact-store"
+              ]
+            },
+            {
+              "name": "Operation store",
+              "detail": "Records queued work and assigns a leased attempt.",
+              "stackIds": [
+                "operations"
+              ]
+            },
+            {
+              "name": "Build worker",
+              "detail": "Runs the command in isolation using pinned inputs."
+            },
+            {
+              "name": "Artifact store",
+              "detail": "Stores output files and logs by digest.",
+              "stackIds": [
+                "artifact-store"
+              ]
+            },
+            {
+              "name": "Operation store",
+              "detail": "Commits the active attempt’s result and eligible cache entry.",
+              "stackIds": [
+                "operations"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover an interrupted action",
+          "steps": [
+            {
+              "name": "Scheduler",
+              "detail": "Detects an expired heartbeat and requeues the operation."
+            },
+            {
+              "name": "Replacement worker",
+              "detail": "Claims a new attempt and runs the same declared action."
+            },
+            {
+              "name": "Operation store",
+              "detail": "Accepts only the active attempt’s completion.",
+              "stackIds": [
+                "operations"
+              ]
+            },
+            {
+              "name": "Execution API",
+              "detail": "Streams the stored status to the client using its operation ID.",
+              "stackIds": [
+                "remote-api"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "remote-api",
+          "name": "Bazel Remote Execution API",
+          "role": "Contracts for actions, operation status, and content-addressed bytes.",
+          "reason": "Execute names the action by digest and WaitExecution lets a client rejoin the status stream. FindMissingBlobs avoids re-uploading recognized input content.",
+          "tradeoff": "Hash identity relies on a complete declaration of the inputs and execution environment. The protocol still needs worker isolation, authorization, and retention policies.",
+          "highlight": true
+        },
+        {
+          "id": "artifact-store",
+          "name": "S3-backed content-addressable storage",
+          "role": "Durable byte storage for declared inputs and outputs.",
+          "reason": "S3 provides read-after-write consistency following a successful upload. Verify the bytes against their digest and use immutable keys that include the project namespace. Commit metadata after the required uploads succeed.",
+          "tradeoff": "An action can reference many small files. Batch metadata queries and manage retention for all referenced blobs to keep hit latency and storage usage under control.",
+          "highlight": true
+        },
+        {
+          "id": "operations",
+          "name": "PostgreSQL operation and action-cache tables",
+          "role": "Authoritative operation status and replaceable result lookup.",
+          "reason": "Use short row-lock transactions with SKIP LOCKED to claim work, and a conditional update on the current attempt to guard completion and its cache mapping.",
+          "tradeoff": "Skipping locked rows relaxes strict ordering. Monitor queue scans and contention before splitting claims by worker pool.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Submit ready compile or test actions, watch status, fetch outputs, and reuse results within a trusted project namespace.",
+        "constraints": "One region, pinned execution environments, isolated workers, retries after worker loss, and correct cache reuse.",
+        "outOfScope": "Building the client dependency graph, deployment actions, and globally shared caches.",
+        "entities": "Input tree digest, action descriptor and digest, operation ID, attempt number and lease, output manifest, cache key.",
+        "interfaces": [
+          {
+            "call": "FindMissingBlobs and ByteStream Write",
+            "purpose": "Upload source and command data only where they are missing."
+          },
+          {
+            "call": "Execute(action_digest)",
+            "purpose": "Obtain an operation for a matching result or a newly queued action."
+          },
+          {
+            "call": "WaitExecution(operation_name)",
+            "purpose": "Reconnect to progress using the operation ID."
+          },
+          {
+            "call": "ByteStream Read(output_digest)",
+            "purpose": "Fetch a referenced artifact within the authorized namespace."
+          }
+        ],
+        "baseline": "Check for a usable cached result. On a miss, queue the action, lease it to a compatible worker, upload its outputs, and commit the result under the active attempt. Return the output digests.",
+        "deepDives": [
+          {
+            "question": "Why is the source commit hash insufficient as a cache key?",
+            "response": "It misses changes to toolchains, command flags, declared environment, and generated inputs. Hash the complete descriptor with a pinned execution identity. Permit reuse only for actions that can reproduce outputs in isolation. Verify this with clean reruns and a one-variable toolchain change."
+          },
+          {
+            "question": "What if a slow worker finishes after a retry started?",
+            "response": "The new lease increments the attempt number. A conditional completion requires the current attempt and a live lease, so the old worker’s result cannot become visible. Duplicate computation is possible. Immutable artifacts allow it, and bounded retries control its cost."
+          }
+        ],
+        "verify": "Check clean reproducibility and a cache miss after a compiler upgrade. Kill a worker after uploading but before completion, then confirm the retry wins and a late finish cannot change the published result."
+      }
     }
   },
   "systems": [
@@ -5752,53 +5933,119 @@
         "Describe how you identify a single occurrence after the organizer moves it.",
         "Show where overlapping writes are rejected and what happens to the rest of a series when one occurrence conflicts."
       ]
+    },
+    {
+      "id": "remote-build-execution",
+      "title": "Design a remote build execution service",
+      "topic": "Reproducible build actions, cache identity, and worker recovery",
+      "tag": "Advanced",
+      "scenario": "A company wants developers and CI to offload compile and test actions to a shared pool. Clients already know the build dependency graph. They submit ready actions, watch progress, and fetch outputs. Reuse previously computed artifacts when the action inputs and execution environment match. A worker may disappear in the middle of a build.",
+      "guide": [
+        "Define an action and decide what makes two actions safe to treat as equal.",
+        "Trace a cache hit and a miss through the artifact store, scheduler, and worker.",
+        "Explain what happens if a worker stops responding just before publishing its result.",
+        "Describe how you would prove that a compiler upgrade invalidates the right cache entries."
+      ]
     }
   ],
   "trend": {
-    "title": "Test saved agent sessions before upgrading the runtime",
-    "intro": "The December 4 Agents SDK prerelease documents a coordinated upgrade for workers that share a SQLite session database. A new session can work while an older conversation or pending task fails to resume. Include saved state in the upgrade test.",
+    "title": "Make agent completion account for background work",
+    "intro": "Pydantic AI v2.79.0 adds an in-flight work registry and makes its BackgroundTools capability run annotated long-running tools in the background by default. If a tool starts a report export or a verification job, decide what has to finish before the application can mark the task complete.",
     "points": [
       {
-        "title": "Cover the state your agents actually keep",
-        "text": "Use sanitized fixtures for a completed turn, a paused task that must resume, and a longer sequence that carries forward files and earlier decisions. Record the original runtime and storage format. Test a fresh session too so you can isolate failures that depend on old state."
+        "title": "Declare what the task needs to finish",
+        "text": "Register run-bound work that the runtime must wait for, then check the outcome before returning success to the caller. For a requested report export, check that the final export exists and is readable. A streamed answer can arrive before the application has verified the export."
       },
       {
-        "title": "Verify continuation and outcomes",
-        "text": "Load the saved state with the proposed runtime. Check that the correct task resumes, a completed tool operation remains completed, and a pending step still has its required context. Use mock external actions so you can count repeated effects and compare final outputs."
+        "title": "Give independently durable jobs their own status",
+        "text": "When a job needs to outlive the agent run, store its state in a job service and return its ID with a pending status. Track completion and failure separately. An in-process registry is for coordinating a live run. For workflows that resume elsewhere, check which capabilities your execution engine supports and use its durable job or waiter mechanism."
       },
       {
-        "title": "Check what rollback can read",
-        "text": "Use a disposable copy to see whether the previous runtime can read sessions written by the new one. When a shared store is incompatible, coordinate the worker switch or isolate incompatible formats. Preserve a recoverable copy of supported sessions and record how in-flight work will be handled."
+        "title": "Exercise both completion paths",
+        "text": "In a controlled test, delay an attached task and then make it fail. Check that the application waits and reports the failure. For a detached job, restart the worker after submission and confirm the status can still be recovered without submitting another job."
       }
     ],
-    "sourceTitle": "OpenAI Agents SDK · v1.0.0-alpha.4",
-    "sourceUrl": "https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.4",
-    "readingTitle": "No Reset · Evaluating persistent agents on task sequences",
-    "readingUrl": "https://arxiv.org/abs/2611.41417",
-    "readingSummary": "Compares isolated and persistent sessions with the same tasks and graders. Persistent history changed behavior and had different effects across the tested models.",
+    "sourceTitle": "Pydantic AI · v2.79.0 release",
+    "sourceUrl": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.79.0",
+    "readingTitle": "Pydantic AI · Run-level tracking of in-flight work",
+    "readingUrl": "https://github.com/pydantic/pydantic-ai/pull/13217",
+    "readingSummary": "Describes the run-level registry, final drain, and restrictions in execution engines that can suspend a run.",
     "sources": [
       {
-        "title": "OpenAI Agents SDK · Alpha 4 release (December 4)",
-        "url": "https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.4",
-        "note": "The prerelease adds Redis checkpoints and advises upgrading workers that share a SQLite session database together."
+        "title": "Pydantic AI v2.79.0 release (December 4 UTC)",
+        "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.79.0",
+        "note": "Adds a run-level registry and new behavior for annotated long-running tools."
       },
       {
-        "title": "No Reset (November 30 preprint)",
-        "url": "https://arxiv.org/abs/2611.41417",
-        "note": "Keeping conversation and files across tasks affected model behavior, even with unchanged tasks and graders."
+        "title": "Run-level in-flight work",
+        "url": "https://github.com/pydantic/pydantic-ai/pull/13217",
+        "note": "Details how the runtime waits for registered work and which execution contexts restrict this capability."
       },
       {
-        "title": "HandsOffBench (December 1 preprint)",
-        "url": "https://arxiv.org/abs/2612.01122",
-        "note": "Compares coordinated projects with standalone subtasks and finds lower performance within the tested projects."
+        "title": "BackgroundTools and long-running annotations",
+        "url": "https://github.com/pydantic/pydantic-ai/pull/15408",
+        "note": "Explains the new default and how explicit tool configuration or a custom selector can override it."
+      },
+      {
+        "title": "Durable capability validation",
+        "url": "https://github.com/pydantic/pydantic-ai/pull/15976",
+        "note": "Explains why the framework rejects unsupported capabilities when they are added to a durable run."
+      },
+      {
+        "title": "OpenAI Python SDK v3.65.0 (December 5 UTC)",
+        "url": "https://github.com/openai/openai-python/releases/tag/v3.65.0",
+        "note": "Adds completion-window grouping for usage and costs. The release does not change when outstanding tool work finishes."
       }
     ],
-    "reviewSummary": "The December 4 release documents a session compatibility concern that matters even when a fresh run passes. The two preprints support testing persistent state and dependent tasks, but they do not establish compatibility or expected success rates for any particular runtime upgrade.",
-    "reviewed": "2026-12-05",
-    "updated": "2026-12-05"
+    "reviewSummary": "Reviewed the December 4 Pydantic AI release, its implementation notes, and the December 5 OpenAI Python SDK release. The Pydantic AI change makes a completion check important for long-running tools in the documented configuration. The OpenAI release changes usage reporting. Verify completion and suspension behavior in the runtime you deploy.",
+    "reviewed": "2026-12-06",
+    "updated": "2026-12-06"
   },
-  "featuredSystemId": "recurring-room-booking",
+  "featuredSystemId": "remote-build-execution",
   "trendHistory": [
+    {
+      "title": "Test saved agent sessions before upgrading the runtime",
+      "intro": "The December 4 Agents SDK prerelease documents a coordinated upgrade for workers that share a SQLite session database. A new session can work while an older conversation or pending task fails to resume. Include saved state in the upgrade test.",
+      "points": [
+        {
+          "title": "Cover the state your agents actually keep",
+          "text": "Use sanitized fixtures for a completed turn, a paused task that must resume, and a longer sequence that carries forward files and earlier decisions. Record the original runtime and storage format. Test a fresh session too so you can isolate failures that depend on old state."
+        },
+        {
+          "title": "Verify continuation and outcomes",
+          "text": "Load the saved state with the proposed runtime. Check that the correct task resumes, a completed tool operation remains completed, and a pending step still has its required context. Use mock external actions so you can count repeated effects and compare final outputs."
+        },
+        {
+          "title": "Check what rollback can read",
+          "text": "Use a disposable copy to see whether the previous runtime can read sessions written by the new one. When a shared store is incompatible, coordinate the worker switch or isolate incompatible formats. Preserve a recoverable copy of supported sessions and record how in-flight work will be handled."
+        }
+      ],
+      "sourceTitle": "OpenAI Agents SDK · v1.0.0-alpha.4",
+      "sourceUrl": "https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.4",
+      "readingTitle": "No Reset · Evaluating persistent agents on task sequences",
+      "readingUrl": "https://arxiv.org/abs/2611.41417",
+      "readingSummary": "Compares isolated and persistent sessions with the same tasks and graders. Persistent history changed behavior and had different effects across the tested models.",
+      "sources": [
+        {
+          "title": "OpenAI Agents SDK · Alpha 4 release (December 4)",
+          "url": "https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.4",
+          "note": "The prerelease adds Redis checkpoints and advises upgrading workers that share a SQLite session database together."
+        },
+        {
+          "title": "No Reset (November 30 preprint)",
+          "url": "https://arxiv.org/abs/2611.41417",
+          "note": "Keeping conversation and files across tasks affected model behavior, even with unchanged tasks and graders."
+        },
+        {
+          "title": "HandsOffBench (December 1 preprint)",
+          "url": "https://arxiv.org/abs/2612.01122",
+          "note": "Compares coordinated projects with standalone subtasks and finds lower performance within the tested projects."
+        }
+      ],
+      "reviewSummary": "The December 4 release documents a session compatibility concern that matters even when a fresh run passes. The two preprints support testing persistent state and dependent tasks, but they do not establish compatibility or expected success rates for any particular runtime upgrade.",
+      "reviewed": "2026-12-05",
+      "updated": "2026-12-05"
+    },
     {
       "title": "Rehearse agent-authored migrations on disposable database branches",
       "intro": "AWS’s December 2 preview of Aurora PostgreSQL database branching gives each test an isolated writable endpoint backed by copy-on-write storage. Teams can give an agent or a pull request an independent place to test schema changes and application queries.",
