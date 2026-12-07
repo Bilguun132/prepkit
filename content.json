@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-06T08:07:07+08:00",
+  "lastUpdated": "2026-12-07T08:04:44+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -5400,6 +5400,173 @@
         ],
         "verify": "Check clean reproducibility and a cache miss after a compiler upgrade. Kill a worker after uploading but before completion, then confirm the retry wins and a late finish cannot change the published result."
       }
+    },
+    "public-transit-arrivals": {
+      "intro": "Keep the agency’s schedule and accepted feed snapshots as the records you can replay. Publish a stop-by-stop arrival view from one compatible schedule and realtime snapshot at a time.",
+      "sections": [
+        {
+          "title": "Scope the rider’s view",
+          "body": "Support scheduled trips from one agency. A rider selects a stop and sees upcoming arrivals with a route, destination, planned time, effective time, and a live or scheduled label. Use agency-produced predictions instead of estimating arrivals from vehicle locations. Support canceled trips and skipped stops. Frequency-based service, new trips, multi-agency transfers, and journey planning can follow later."
+        },
+        {
+          "title": "Import the service calendar and locate a stop visit",
+          "body": "Version each imported GTFS Schedule timetable. Expand service dates from the calendar and its exceptions, and convert stop times to instants using the agency time zone and the GTFS service-day clock, measured from local noon minus 12 elapsed hours. A Monday trip with a stop time of 25:10:00 normally arrives at 01:10 on Tuesday and still belongs to Monday’s service. Use the schedule version, trip ID, and service date to identify a scheduled trip instance, then use stop sequence for its specific visit. A loop can visit the same stop ID more than once. Match realtime updates to the compatible schedule version. When a provider omits the version, use its configured pairing and validate the update against the schedule before applying it."
+        },
+        {
+          "title": "Ingest and normalize each full feed snapshot",
+          "body": "Poll the agency feed at its published cadence. Keep the raw GTFS Realtime payload in object storage and record its feed ID, source timestamp, receipt time, content digest, and schedule version in a durable manifest. An exact repeat can be skipped. Reject implausibly future source timestamps. Reject older snapshots for publication and flag different payloads with the same source timestamp for inspection. Normalize stop event time when present, otherwise use the scheduled instant plus an available delay under the feed’s propagation rules. NO_DATA clears the prediction, a skipped stop suppresses that visit, and a canceled trip suppresses its visits. An absent trip update provides no live prediction for the trip."
+        },
+        {
+          "title": "Switch the serving view as one generation",
+          "body": "Build one derived row per scheduled stop visit in the serving window. Keep predicted and scheduled instants, observation time, and markers for canceled trips and skipped visits. Index by generation, stop ID, and arrival time for each read path. Keep the independent timetable fallback indexed too. Stage all rows before publishing. In a short PostgreSQL transaction, verify the schedule version is still active and replace the published generation only if the source timestamp is newer for that schedule. A complete empty snapshot can clear every prediction. A failed download, a parse failure, or a partial build leaves the prior generation in place. Switch to schedule-only when activating a new timetable and bring realtime back once compatible data is ready."
+        },
+        {
+          "title": "Serve arrivals and handle gaps",
+          "body": "The read service uses a short repeatable-read transaction to get the published generation and its stop rows. In a fresh generation, exclude rows marked canceled or skipped. Merge still-fresh predictions queried by predicted time with the remaining eligible visits queried by scheduled time. For a live estimate, require a recent feed header and a recent measurement time when provided. Start with the agency’s freshness target, using 90 seconds as a default baseline based on GTFS Realtime guidance. Require a measurement timestamp for live labeling unless the producer’s contract establishes freshness without it. When realtime becomes stale, mark it unavailable and show upcoming scheduled times, with cancellation status unknown. A severely delayed trip with an earlier scheduled time remains eligible through its fresh prediction. Return a short list ordered by the times the rider sees."
+        },
+        {
+          "title": "Tradeoffs and verification",
+          "body": "A generation switch makes absence and cancellations consistent and simplifies hot stop reads. Full snapshots cost more write bandwidth than updating only changed visits. Measure processing time against the feed cadence, query latency for busy stops, fallback rate, and the age of data labeled live. Replay two snapshots out of order, crash the builder before publication, omit a previous prediction from a new full snapshot, and stop the feed until the display falls back. Verify a loop stop and an overnight arrival through the same path."
+        }
+      ],
+      "board": [
+        {
+          "title": "Publish a new arrivals snapshot",
+          "steps": [
+            {
+              "name": "Agency feed",
+              "detail": "Publishes a full snapshot of known predictions and cancellations.",
+              "stackIds": [
+                "gtfs"
+              ]
+            },
+            {
+              "name": "Feed importer",
+              "detail": "Validates the source timestamp and records the accepted payload.",
+              "stackIds": [
+                "raw-store"
+              ]
+            },
+            {
+              "name": "Arrival view builder",
+              "detail": "Matches scheduled stop visits and writes a new generation.",
+              "stackIds": [
+                "gtfs",
+                "published-view"
+              ]
+            },
+            {
+              "name": "Published generation",
+              "detail": "Switches to complete rows for the active schedule in one transaction.",
+              "stackIds": [
+                "published-view"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Read the next arrivals at a stop",
+          "steps": [
+            {
+              "name": "Rider app",
+              "detail": "Requests a stop and the next few arrivals."
+            },
+            {
+              "name": "Arrival API and stop index",
+              "detail": "Read one generation and gather effective or scheduled arrivals.",
+              "stackIds": [
+                "published-view"
+              ]
+            },
+            {
+              "name": "Arrival API",
+              "detail": "Applies freshness and labels each returned time."
+            },
+            {
+              "name": "Rider app",
+              "detail": "Shows live estimates or the timetable with a feed status."
+            }
+          ]
+        },
+        {
+          "title": "Recover from a feed outage",
+          "steps": [
+            {
+              "name": "Arrival API",
+              "detail": "Stops serving stale predictions and returns labeled scheduled times."
+            },
+            {
+              "name": "Feed importer",
+              "detail": "Archives the next valid full snapshot for the active schedule.",
+              "stackIds": [
+                "gtfs",
+                "raw-store"
+              ]
+            },
+            {
+              "name": "Arrival view builder",
+              "detail": "Publishes a complete newer generation to restore live arrivals.",
+              "stackIds": [
+                "published-view"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "gtfs",
+          "name": "GTFS Schedule and GTFS Realtime",
+          "role": "Source formats for services, planned stop times, and trip updates.",
+          "reason": "The service date and stop sequence distinguish overnight and repeat visits. FULL_DATASET defines replacement of the previous realtime view, including entries that disappear.",
+          "tradeoff": "Freshness depends on the provider’s update cadence and data quality. Schedule version fields and some measurement times can be absent.",
+          "highlight": true
+        },
+        {
+          "id": "raw-store",
+          "name": "S3 object storage",
+          "role": "Retains immutable downloaded feeds for replay.",
+          "reason": "Store raw payloads by digest. Point the manifest to an uploaded object after its write succeeds, so rebuilding can start from the original evidence.",
+          "tradeoff": "Keep a bounded retention window to balance incident replay against storage and transfer costs.",
+          "highlight": false
+        },
+        {
+          "id": "published-view",
+          "name": "PostgreSQL indexed tables and generation pointer",
+          "role": "Stores the timetable, durable feed manifest, and derived stop rows.",
+          "reason": "A transaction can conditionally advance the generation after staging complete rows. A short repeatable-read query transaction sees one database snapshot, and a composite index serves upcoming arrivals by stop and time.",
+          "tradeoff": "Keeping copies for the old and new generations increases write volume and temporary storage. Limit the active serving window and clean up retired generations.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Read the next arrivals for a stop, label live versus scheduled times, and suppress canceled trips or skipped visits when the feed is fresh.",
+        "constraints": "One agency, precomputed predictions, full snapshots, a bounded freshness window, and scheduled fallback when live estimates are unavailable.",
+        "outOfScope": "Vehicle location prediction, transfers across agencies, and extra or frequency-based trips.",
+        "entities": "Schedule version, trip ID and service date, stop sequence, planned instant, predicted instant and observation time, feed snapshot, serving generation.",
+        "interfaces": [
+          {
+            "call": "GET /stops/{stopId}/arrivals?limit=8",
+            "purpose": "Return upcoming rows, their time source, and the feed status."
+          },
+          {
+            "call": "Poll the agency’s GTFS Realtime endpoint",
+            "purpose": "Read a complete prediction snapshot and its source timestamp."
+          }
+        ],
+        "baseline": "Import the timetable. Poll and validate the agency’s live predictions, join each update to the right scheduled stop visit, then publish complete derived rows. Serve an indexed stop view with explicit freshness and timetable fallback.",
+        "deepDives": [
+          {
+            "question": "Why can a board show an old prediction even after receiving a new full snapshot?",
+            "response": "Updating only mentioned trips would keep predictions omitted by the new snapshot. Stage a complete generation and switch the active pointer after validation. A pointer guarded by the schedule version and source timestamp prevents an older builder from taking it back. If the active snapshot ages out, show the schedule with live status unavailable."
+          },
+          {
+            "question": "How do you match a trip that visits the same stop twice after midnight?",
+            "response": "Join by schedule version, trip ID, original service date, and stop sequence. For a Monday service with a 25:10:00 stop time, show Tuesday’s wall-clock instant without switching to Tuesday’s trip instance. An ambiguous repeated stop update without a usable sequence is skipped and logged."
+          }
+        ],
+        "verify": "Replay a stale snapshot, a valid snapshot that omits an earlier prediction, and a partial build. Then stop the feed and test a canceled trip, an overnight stop, and a repeated stop on a loop."
+      }
     }
   },
   "systems": [
@@ -5946,63 +6113,129 @@
         "Explain what happens if a worker stops responding just before publishing its result.",
         "Describe how you would prove that a compiler upgrade invalidates the right cache entries."
       ]
+    },
+    {
+      "id": "public-transit-arrivals",
+      "title": "Design a public transit arrival board",
+      "topic": "Timetable overlays, realtime freshness, and consistent snapshots",
+      "tag": "Advanced",
+      "scenario": "Build a city arrival board for riders waiting at a stop. Show the next few arrivals with a clear distinction between live predictions and timetable times. Use the agency’s official schedule and prediction feed. Handle canceled trips, stops a vehicle will skip, and a feed that goes quiet during rush hour.",
+      "guide": [
+        "Clarify which times the agency supplies and how old a prediction can be before you hide it.",
+        "Trace one scheduled arrival and a newer estimate from the agency to the rider’s screen.",
+        "Explain how the design handles a delayed snapshot, an overnight trip, and a route that visits the same stop twice.",
+        "Show how a feed outage changes what the rider sees."
+      ]
     }
   ],
   "trend": {
-    "title": "Make agent completion account for background work",
-    "intro": "Pydantic AI v2.79.0 adds an in-flight work registry and makes its BackgroundTools capability run annotated long-running tools in the background by default. If a tool starts a report export or a verification job, decide what has to finish before the application can mark the task complete.",
+    "title": "Recover the agent interface when event replay has a gap",
+    "intro": "LangGraph API 1.9.0 added a thread stream that can replay recent events after a reconnect and emits a gap event when it cannot. December 4 SDK changes clarified replay behavior and added a typed gap event in the Python SDK source. This gives a client a signal to replace an incomplete view with persisted state.",
     "points": [
       {
-        "title": "Declare what the task needs to finish",
-        "text": "Register run-bound work that the runtime must wait for, then check the outcome before returning success to the caller. For a requested report export, check that the final export exists and is readable. A streamed answer can arrive before the application has verified the export."
+        "title": "Resume from a known cursor",
+        "text": "Track which event the client has applied for each thread stream. On reconnect, ask the server to replay after that cursor when supported. Handle duplicate deliveries using the service’s stable event identifiers. Keep message fragments tied to the run that produced them, especially if a later run can reuse a message ID."
       },
       {
-        "title": "Give independently durable jobs their own status",
-        "text": "When a job needs to outlive the agent run, store its state in a job service and return its ID with a pending status. Track completion and failure separately. An in-process registry is for coordinating a live run. For workflows that resume elsewhere, check which capabilities your execution engine supports and use its durable job or waiter mechanism."
+        "title": "Reload durable state if replay is incomplete",
+        "text": "When you receive a gap, stop extending the incomplete transcript. Fetch the current persisted messages and the run status, then replace the affected view. Resume applying live updates only if your protocol can align them with the snapshot’s version or cursor. Otherwise keep refreshing the snapshot until the run settles."
       },
       {
-        "title": "Exercise both completion paths",
-        "text": "In a controlled test, delay an attached task and then make it fail. Check that the application waits and reports the failure. For a detached job, restart the worker after submission and confirm the status can still be recovered without submitting another job."
+        "title": "Test short and long disconnects separately",
+        "text": "Disconnect within the replay window and verify the message contains no duplicates. Disconnect past retention and confirm the UI matches persisted state after it reloads. Also verify that reconnecting never submits a second run."
       }
     ],
-    "sourceTitle": "Pydantic AI · v2.79.0 release",
-    "sourceUrl": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.79.0",
-    "readingTitle": "Pydantic AI · Run-level tracking of in-flight work",
-    "readingUrl": "https://github.com/pydantic/pydantic-ai/pull/13217",
-    "readingSummary": "Describes the run-level registry, final drain, and restrictions in execution engines that can suspend a run.",
+    "sourceTitle": "LangGraph API · 1.9.0 release",
+    "sourceUrl": "https://github.com/langchain-ai/langgraphjs/releases/tag/@langchain%2Flanggraph-api@1.9.0",
+    "readingTitle": "LangGraph SDK · What the resumable stream option controls",
+    "readingUrl": "https://github.com/langchain-ai/langgraphjs/pull/3526",
+    "readingSummary": "Distinguishes the server’s event retention from how SDK clients rejoin a dropped stream, including differences in local development.",
     "sources": [
       {
-        "title": "Pydantic AI v2.79.0 release (December 4 UTC)",
-        "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.79.0",
-        "note": "Adds a run-level registry and new behavior for annotated long-running tools."
+        "title": "LangGraph API 1.9.0 (December 3)",
+        "url": "https://github.com/langchain-ai/langgraphjs/releases/tag/@langchain%2Flanggraph-api@1.9.0",
+        "note": "Documents thread streaming with Last-Event-ID replay and a gap signal. The documented default replay window is 120 seconds."
       },
       {
-        "title": "Run-level in-flight work",
-        "url": "https://github.com/pydantic/pydantic-ai/pull/13217",
-        "note": "Details how the runtime waits for registered work and which execution contexts restrict this capability."
+        "title": "Python SDK gap event type (merged December 4)",
+        "url": "https://github.com/langchain-ai/langgraph/pull/10017",
+        "note": "Adds an explicit type for the existing replay-gap signal in the SDK source."
       },
       {
-        "title": "BackgroundTools and long-running annotations",
-        "url": "https://github.com/pydantic/pydantic-ai/pull/15408",
-        "note": "Explains the new default and how explicit tool configuration or a custom selector can override it."
+        "title": "JavaScript SDK reconnect documentation (merged December 4)",
+        "url": "https://github.com/langchain-ai/langgraphjs/pull/3526",
+        "note": "Clarifies how streamResumable relates to server retention and SDK reconnect behavior."
       },
       {
-        "title": "Durable capability validation",
-        "url": "https://github.com/pydantic/pydantic-ai/pull/15976",
-        "note": "Explains why the framework rejects unsupported capabilities when they are added to a durable run."
+        "title": "JavaScript SDK message replay fix (merged December 4)",
+        "url": "https://github.com/langchain-ai/langgraphjs/pull/3531",
+        "note": "Handles a message ID streamed again by a later run as a new accumulation of fragments."
       },
       {
-        "title": "OpenAI Python SDK v3.65.0 (December 5 UTC)",
-        "url": "https://github.com/openai/openai-python/releases/tag/v3.65.0",
-        "note": "Adds completion-window grouping for usage and costs. The release does not change when outstanding tool work finishes."
+        "title": "HTML Standard · Last-Event-ID",
+        "url": "https://html.spec.whatwg.org/multipage/server-sent-events.html#the-last-event-id-header",
+        "note": "Defines how the browser sends the last event ID when reestablishing a server-sent events connection."
       }
     ],
-    "reviewSummary": "Reviewed the December 4 Pydantic AI release, its implementation notes, and the December 5 OpenAI Python SDK release. The Pydantic AI change makes a completion check important for long-running tools in the documented configuration. The OpenAI release changes usage reporting. Verify completion and suspension behavior in the runtime you deploy.",
-    "reviewed": "2026-12-06",
-    "updated": "2026-12-06"
+    "reviewSummary": "Reviewed the December 3 API release, subsequent SDK changes, and the server-sent events standard. The replay-gap signal supports a practical recovery path that is distinct from waiting for background jobs. The documented retention and reconnect behavior depend on the deployed server and SDK versions. A snapshot may recover the current view without recovering every intermediate event.",
+    "reviewed": "2026-12-07",
+    "updated": "2026-12-07"
   },
-  "featuredSystemId": "remote-build-execution",
+  "featuredSystemId": "public-transit-arrivals",
   "trendHistory": [
+    {
+      "title": "Make agent completion account for background work",
+      "intro": "Pydantic AI v2.79.0 adds an in-flight work registry and makes its BackgroundTools capability run annotated long-running tools in the background by default. If a tool starts a report export or a verification job, decide what has to finish before the application can mark the task complete.",
+      "points": [
+        {
+          "title": "Declare what the task needs to finish",
+          "text": "Register run-bound work that the runtime must wait for, then check the outcome before returning success to the caller. For a requested report export, check that the final export exists and is readable. A streamed answer can arrive before the application has verified the export."
+        },
+        {
+          "title": "Give independently durable jobs their own status",
+          "text": "When a job needs to outlive the agent run, store its state in a job service and return its ID with a pending status. Track completion and failure separately. An in-process registry is for coordinating a live run. For workflows that resume elsewhere, check which capabilities your execution engine supports and use its durable job or waiter mechanism."
+        },
+        {
+          "title": "Exercise both completion paths",
+          "text": "In a controlled test, delay an attached task and then make it fail. Check that the application waits and reports the failure. For a detached job, restart the worker after submission and confirm the status can still be recovered without submitting another job."
+        }
+      ],
+      "sourceTitle": "Pydantic AI · v2.79.0 release",
+      "sourceUrl": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.79.0",
+      "readingTitle": "Pydantic AI · Run-level tracking of in-flight work",
+      "readingUrl": "https://github.com/pydantic/pydantic-ai/pull/13217",
+      "readingSummary": "Describes the run-level registry, final drain, and restrictions in execution engines that can suspend a run.",
+      "sources": [
+        {
+          "title": "Pydantic AI v2.79.0 release (December 4 UTC)",
+          "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.79.0",
+          "note": "Adds a run-level registry and new behavior for annotated long-running tools."
+        },
+        {
+          "title": "Run-level in-flight work",
+          "url": "https://github.com/pydantic/pydantic-ai/pull/13217",
+          "note": "Details how the runtime waits for registered work and which execution contexts restrict this capability."
+        },
+        {
+          "title": "BackgroundTools and long-running annotations",
+          "url": "https://github.com/pydantic/pydantic-ai/pull/15408",
+          "note": "Explains the new default and how explicit tool configuration or a custom selector can override it."
+        },
+        {
+          "title": "Durable capability validation",
+          "url": "https://github.com/pydantic/pydantic-ai/pull/15976",
+          "note": "Explains why the framework rejects unsupported capabilities when they are added to a durable run."
+        },
+        {
+          "title": "OpenAI Python SDK v3.65.0 (December 5 UTC)",
+          "url": "https://github.com/openai/openai-python/releases/tag/v3.65.0",
+          "note": "Adds completion-window grouping for usage and costs. The release does not change when outstanding tool work finishes."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 4 Pydantic AI release, its implementation notes, and the December 5 OpenAI Python SDK release. The Pydantic AI change makes a completion check important for long-running tools in the documented configuration. The OpenAI release changes usage reporting. Verify completion and suspension behavior in the runtime you deploy.",
+      "reviewed": "2026-12-06",
+      "updated": "2026-12-06"
+    },
     {
       "title": "Test saved agent sessions before upgrading the runtime",
       "intro": "The December 4 Agents SDK prerelease documents a coordinated upgrade for workers that share a SQLite session database. A new session can work while an older conversation or pending task fails to resume. Include saved state in the upgrade test.",
