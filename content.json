@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-07T08:04:44+08:00",
+  "lastUpdated": "2026-12-08T08:01:39+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -5567,6 +5567,181 @@
         ],
         "verify": "Replay a stale snapshot, a valid snapshot that omits an earlier prediction, and a partial build. Then stop the feed and test a canceled trip, an overnight stop, and a repeated stop on a loop."
       }
+    },
+    "group-video-calling": {
+      "intro": "Use a room service to admit participants and assign one media node to each active room. Use WebRTC to send audio and video through a selective forwarding unit, or SFU, which chooses which encoded packets each participant receives.",
+      "sections": [
+        {
+          "title": "Scope and assign rooms",
+          "body": "Support private invited calls with up to eight active participants, mute controls, and reconnect after transient failure. Exclude recording, screen sharing, and large webinars. Store durable room membership, room placement, and a placement generation in the room directory. Choose a healthy media worker near the group using region, packet rate, and available bandwidth. One room stays on one worker in the baseline. The room service serializes admission and placement changes for that room in a short transaction. Give each admitted participant a renewable session slot and a short-lived join grant scoped to the room, participant, and placement generation."
+        },
+        {
+          "title": "Negotiate transports and send media",
+          "body": "The client uses an authenticated WebSocket for signaling, the messages that set up transports and publish or subscribe to tracks. The signaling service checks admission and sends the assigned worker’s transport parameters. WebRTC uses ICE connectivity checks to choose a working path. Prefer a direct client-to-SFU connection when it works and provide TURN relaying when needed. Each client publishes its microphone and camera to the SFU and subscribes to the tracks it needs. Media uses encrypted WebRTC transports between the browser and the SFU. It travels on those transports throughout the call, outside the room API."
+        },
+        {
+          "title": "Choose layers independently for each viewer",
+          "body": "For eight participants and a 1 Mb/s video encoding, a full mesh would require about 7 Mb/s in video upload from each publisher before overhead. An SFU needs one copy of each published encoding, then fans out packets server-side. If everyone received seven 1 Mb/s streams, the SFU would send up to 56 Mb/s of video for that room. Use simulcast, where a sender can produce a few encodings of the same camera at different bitrates. Request a larger layer for a pinned speaker and smaller layers for thumbnails. When bandwidth drops, prefer audio, lower video layers, and pause video that is offscreen or cannot fit. Several simulcast encodings cost extra sender bandwidth and CPU, so adapt the set of layers to device capacity."
+        },
+        {
+          "title": "Recover from connectivity and worker failures",
+          "body": "If a single client switches networks, restore signaling and try an ICE restart on the current node. Each worker stops forwarding if it cannot renew its lease before a conservative local deadline. Check that deadline again after a worker pause. This requires a bounded clock-error assumption. A replacement can acquire the room only after the old lease expires. Make the directory advance to a new node and generation in one transaction. Clients obtain new grants and rebuild transports on that node. Reuse the participant session slot where valid and republish enabled tracks and subscriptions. Scope media commands to the current generation and connection ID so late messages cannot mutate the new call. The room membership survives. Expect a short interruption while transports are rebuilt."
+        },
+        {
+          "title": "Measure what callers experience",
+          "body": "Track join-to-first-audio latency, round-trip time, packet loss, audio gaps, video freezes, relay usage, and SFU egress. Measure direct and relayed calls separately so a TURN bottleneck is visible. In a test room, constrain a single receiver’s downlink and verify that its video drops layers or pauses while audio remains usable. Then kill the assigned worker and check that clients rebuild the call, keep one session per participant, and ignore late commands from the old generation."
+        }
+      ],
+      "board": [
+        {
+          "title": "Join a private call",
+          "steps": [
+            {
+              "name": "Browser",
+              "detail": "Presents its invitation and requests a room session."
+            },
+            {
+              "name": "Room service and directory",
+              "detail": "Checks membership and reserves a slot on the active placement.",
+              "stackIds": [
+                "directory"
+              ]
+            },
+            {
+              "name": "Signaling gateway",
+              "detail": "Validates the join grant and exchanges WebRTC transport parameters.",
+              "stackIds": [
+                "webrtc"
+              ]
+            },
+            {
+              "name": "Browser and SFU",
+              "detail": "Establish direct media or select a TURN relay.",
+              "stackIds": [
+                "webrtc",
+                "turn",
+                "sfu"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Deliver media to the group",
+          "steps": [
+            {
+              "name": "Publisher browser",
+              "detail": "Sends microphone audio and camera encodings once to the SFU.",
+              "stackIds": [
+                "webrtc"
+              ]
+            },
+            {
+              "name": "SFU",
+              "detail": "Selects a layer for each subscriber using its layout and bandwidth.",
+              "stackIds": [
+                "sfu"
+              ]
+            },
+            {
+              "name": "Viewer browser",
+              "detail": "Decodes the subscribed tracks and reports media quality.",
+              "stackIds": [
+                "webrtc"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Rejoin after a worker fails",
+          "steps": [
+            {
+              "name": "Room placement service",
+              "detail": "After lease expiry, assigns a healthy worker and advances the generation.",
+              "stackIds": [
+                "directory"
+              ]
+            },
+            {
+              "name": "Signaling gateway",
+              "detail": "Directs reconnecting participants to the current assignment."
+            },
+            {
+              "name": "Browser and replacement SFU",
+              "detail": "Negotiate fresh transports, then restore tracks and subscriptions.",
+              "stackIds": [
+                "webrtc",
+                "sfu"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "webrtc",
+          "name": "WebRTC with ICE",
+          "role": "Encrypted, low-latency browser media transports.",
+          "reason": "ICE checks possible network paths and chooses a working candidate pair. An ICE restart can recheck connectivity after the client’s network changes.",
+          "tradeoff": "Signaling and room membership are application responsibilities. Connection setup and media quality depend on network conditions.",
+          "highlight": true
+        },
+        {
+          "id": "turn",
+          "name": "TURN relay",
+          "role": "Relays media when the browser cannot reach the SFU directly.",
+          "reason": "TURN supplies a relay candidate that ICE can select. The relay forwards packets between the browser and SFU.",
+          "tradeoff": "Relayed calls add a network hop and consume relay bandwidth. Run relays near users and track regional egress.",
+          "highlight": true
+        },
+        {
+          "id": "sfu",
+          "name": "mediasoup SFU",
+          "role": "Forwards selected encoded media per subscriber.",
+          "reason": "The router can choose simulcast layers per subscriber and forward RTP packets without decoding and re-encoding them.",
+          "tradeoff": "Fan-out costs server bandwidth. A room on one media worker is bounded by that worker’s CPU and network capacity.",
+          "highlight": true
+        },
+        {
+          "id": "directory",
+          "name": "PostgreSQL room directory",
+          "role": "Authoritative room membership and current placement.",
+          "reason": "A row-lock transaction can serialize room admission and advance the placement generation safely. Ephemeral media transports stay on the worker.",
+          "tradeoff": "An unavailable directory blocks new placements and renewals. Existing workers can forward only until their leases expire.",
+          "highlight": false
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Create and join an invited call, publish or subscribe to live tracks, mute, leave, and reconnect.",
+        "constraints": "Eight participants per room, low-latency audio, asymmetric networks, one active SFU per room, and authenticated admission.",
+        "outOfScope": "Recording, screen sharing, large webinars, and application-level end-to-end encryption across the SFU.",
+        "entities": "Room ID, membership, participant session, placement generation and lease, transport, published track, subscription and preferred layer.",
+        "interfaces": [
+          {
+            "call": "POST /calls",
+            "purpose": "Create an invited room."
+          },
+          {
+            "call": "POST /calls/{id}/join",
+            "purpose": "Reserve or resume a session slot and return a placement-scoped grant."
+          },
+          {
+            "call": "WebSocket join, publish, subscribe, leave",
+            "purpose": "Negotiate transports and maintain the live participant and track state."
+          }
+        ],
+        "baseline": "Authorize the join, route all participants to one SFU, negotiate WebRTC transports, and deliver each receiver the tracks and layers it can use.",
+        "deepDives": [
+          {
+            "question": "One viewer’s download bandwidth drops. Do all callers lose video quality?",
+            "response": "The SFU can lower or pause only that viewer’s video subscriptions while protecting its audio. Other viewers can receive higher layers. Simulcast requires enough publisher uplink and CPU for the selected encodings."
+          },
+          {
+            "question": "How do users resume when the assigned SFU is gone?",
+            "response": "Advance the placement generation after the old lease expires. Let clients reconnect with fresh grants and publish tracks on the replacement. Guard signaling by generation and connection ID. Starting new transports takes time and can briefly interrupt the call."
+          }
+        ],
+        "verify": "Force TURN-only access, constrain one downlink, and kill the assigned worker. Verify audio resilience, track recovery, and rejection of old placement commands."
+      }
     }
   },
   "systems": [
@@ -6126,63 +6301,124 @@
         "Explain how the design handles a delayed snapshot, an overnight trip, and a route that visits the same stop twice.",
         "Show how a feed outage changes what the rider sees."
       ]
+    },
+    {
+      "id": "group-video-calling",
+      "title": "Design a group video calling service",
+      "topic": "Low-latency media forwarding, bandwidth adaptation, and reconnection",
+      "tag": "Advanced",
+      "scenario": "Build private browser calls for up to eight people. Participants can join by invitation, publish audio and video, mute, and leave. Calls should remain intelligible on a weak network and recover after a media server failure.",
+      "guide": [
+        "Separate room admission and signaling from how audio and video move.",
+        "Explain how you avoid asking each participant to upload a separate copy to every peer.",
+        "Walk through what changes when one receiver’s available bandwidth drops.",
+        "Describe the recovery path when the assigned media node stops responding."
+      ]
     }
   ],
   "trend": {
-    "title": "Recover the agent interface when event replay has a gap",
-    "intro": "LangGraph API 1.9.0 added a thread stream that can replay recent events after a reconnect and emits a gap event when it cannot. December 4 SDK changes clarified replay behavior and added a typed gap event in the Python SDK source. This gives a client a signal to replace an incomplete view with persisted state.",
+    "title": "Test which middleware runs in each subagent",
+    "intro": "Deep Agents 0.7.46, released December 7, fixed cases where a valid middleware exclusion stopped a parent agent and its subagent from building. Middleware is code that runs around model or tool calls. In a delegated workflow, verify which hooks each agent actually receives after its provider, model, and role defaults are resolved.",
     "points": [
       {
-        "title": "Resume from a known cursor",
-        "text": "Track which event the client has applied for each thread stream. On reconnect, ask the server to replay after that cursor when supported. Handle duplicate deliveries using the service’s stable event identifiers. Keep message fragments tied to the run that produced them, especially if a later run can reuse a message ID."
+        "title": "Write down the expected hooks for each role",
+        "text": "Record which agent runs an audit hook, review hook, or retry policy. Include the delegation mode and any model override. An isolated subagent and a fork can receive different defaults even when they use the same model."
       },
       {
-        "title": "Reload durable state if replay is incomplete",
-        "text": "When you receive a gap, stop extending the incomplete transcript. Fetch the current persisted messages and the run status, then replace the affected view. Resume applying live updates only if your protocol can align them with the snapshot’s version or cursor. Otherwise keep refreshing the snapshot until the run settles."
+        "title": "Check configuration and behavior",
+        "text": "Build the parent and its subagents with the same shared settings used in production, then make a small delegated call with a stub model and tool. Use test hooks to record which role ran each action and how many times. Check that a shared exclusion can match a parent hook even if that hook is absent in the child."
       },
       {
-        "title": "Test short and long disconnects separately",
-        "text": "Disconnect within the replay window and verify the message contains no duplicates. Disconnect past retention and confirm the UI matches persisted state after it reloads. Also verify that reconnecting never submits a second run."
+        "title": "Cover inherited and overridden settings",
+        "text": "Run the check with a subagent that inherits its model and one that overrides it. Assert that an unknown exclusion fails in the expected scope. When a required approval hook is part of the design, verify with a stub that the tool stays paused until approval and that the event is attributed to the correct role."
       }
     ],
-    "sourceTitle": "LangGraph API · 1.9.0 release",
-    "sourceUrl": "https://github.com/langchain-ai/langgraphjs/releases/tag/@langchain%2Flanggraph-api@1.9.0",
-    "readingTitle": "LangGraph SDK · What the resumable stream option controls",
-    "readingUrl": "https://github.com/langchain-ai/langgraphjs/pull/3526",
-    "readingSummary": "Distinguishes the server’s event retention from how SDK clients rejoin a dropped stream, including differences in local development.",
+    "sourceTitle": "Deep Agents · 0.7.46 release",
+    "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.46",
+    "readingTitle": "Deep Agents · Shared middleware exclusion validation",
+    "readingUrl": "https://github.com/langchain-ai/deepagents/pull/8213",
+    "readingSummary": "Explains how parent and subagent stacks apply their exclusions, with validation split between shared settings and subagent additions.",
     "sources": [
       {
-        "title": "LangGraph API 1.9.0 (December 3)",
-        "url": "https://github.com/langchain-ai/langgraphjs/releases/tag/@langchain%2Flanggraph-api@1.9.0",
-        "note": "Documents thread streaming with Last-Event-ID replay and a gap signal. The documented default replay window is 120 seconds."
+        "title": "Deep Agents 0.7.46 release (December 7)",
+        "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.46",
+        "note": "Lists two fixes for validating middleware exclusions across parent and subagent stacks."
       },
       {
-        "title": "Python SDK gap event type (merged December 4)",
-        "url": "https://github.com/langchain-ai/langgraph/pull/10017",
-        "note": "Adds an explicit type for the existing replay-gap signal in the SDK source."
+        "title": "Validate shared middleware exclusions once",
+        "url": "https://github.com/langchain-ai/deepagents/pull/8213",
+        "note": "Assigns validation of shared entries to the parent and checks additional child entries in the child scope. Both stacks still apply their configured exclusions."
       },
       {
-        "title": "JavaScript SDK reconnect documentation (merged December 4)",
-        "url": "https://github.com/langchain-ai/langgraphjs/pull/3526",
-        "note": "Clarifies how streamResumable relates to server retention and SDK reconnect behavior."
+        "title": "Handle exclusions with inherited models",
+        "url": "https://github.com/langchain-ai/deepagents/pull/8190",
+        "note": "Shows how a parent middleware exclusion could be checked before the relevant stack existed."
       },
       {
-        "title": "JavaScript SDK message replay fix (merged December 4)",
-        "url": "https://github.com/langchain-ai/langgraphjs/pull/3531",
-        "note": "Handles a message ID streamed again by a later run as a new accumulation of fragments."
-      },
-      {
-        "title": "HTML Standard · Last-Event-ID",
-        "url": "https://html.spec.whatwg.org/multipage/server-sent-events.html#the-last-event-id-header",
-        "note": "Defines how the browser sends the last event ID when reestablishing a server-sent events connection."
+        "title": "Deep Agents subagent documentation",
+        "url": "https://docs.langchain.com/oss/python/deepagents/subagents",
+        "note": "Documents inheritance and custom middleware behavior for isolated and forked subagents."
       }
     ],
-    "reviewSummary": "Reviewed the December 3 API release, subsequent SDK changes, and the server-sent events standard. The replay-gap signal supports a practical recovery path that is distinct from waiting for background jobs. The documented retention and reconnect behavior depend on the deployed server and SDK versions. A snapshot may recover the current view without recovering every intermediate event.",
-    "reviewed": "2026-12-07",
-    "updated": "2026-12-07"
+    "reviewSummary": "Reviewed the December 7 release, its two middleware fixes, and the documented subagent modes. The changes support a targeted check of effective configuration and runtime behavior for each role. They describe the Deep Agents implementation. Other runtimes can inherit, merge, or validate hooks differently.",
+    "reviewed": "2026-12-08",
+    "updated": "2026-12-08"
   },
-  "featuredSystemId": "public-transit-arrivals",
+  "featuredSystemId": "group-video-calling",
   "trendHistory": [
+    {
+      "title": "Recover the agent interface when event replay has a gap",
+      "intro": "LangGraph API 1.9.0 added a thread stream that can replay recent events after a reconnect and emits a gap event when it cannot. December 4 SDK changes clarified replay behavior and added a typed gap event in the Python SDK source. This gives a client a signal to replace an incomplete view with persisted state.",
+      "points": [
+        {
+          "title": "Resume from a known cursor",
+          "text": "Track which event the client has applied for each thread stream. On reconnect, ask the server to replay after that cursor when supported. Handle duplicate deliveries using the service’s stable event identifiers. Keep message fragments tied to the run that produced them, especially if a later run can reuse a message ID."
+        },
+        {
+          "title": "Reload durable state if replay is incomplete",
+          "text": "When you receive a gap, stop extending the incomplete transcript. Fetch the current persisted messages and the run status, then replace the affected view. Resume applying live updates only if your protocol can align them with the snapshot’s version or cursor. Otherwise keep refreshing the snapshot until the run settles."
+        },
+        {
+          "title": "Test short and long disconnects separately",
+          "text": "Disconnect within the replay window and verify the message contains no duplicates. Disconnect past retention and confirm the UI matches persisted state after it reloads. Also verify that reconnecting never submits a second run."
+        }
+      ],
+      "sourceTitle": "LangGraph API · 1.9.0 release",
+      "sourceUrl": "https://github.com/langchain-ai/langgraphjs/releases/tag/@langchain%2Flanggraph-api@1.9.0",
+      "readingTitle": "LangGraph SDK · What the resumable stream option controls",
+      "readingUrl": "https://github.com/langchain-ai/langgraphjs/pull/3526",
+      "readingSummary": "Distinguishes the server’s event retention from how SDK clients rejoin a dropped stream, including differences in local development.",
+      "sources": [
+        {
+          "title": "LangGraph API 1.9.0 (December 3)",
+          "url": "https://github.com/langchain-ai/langgraphjs/releases/tag/@langchain%2Flanggraph-api@1.9.0",
+          "note": "Documents thread streaming with Last-Event-ID replay and a gap signal. The documented default replay window is 120 seconds."
+        },
+        {
+          "title": "Python SDK gap event type (merged December 4)",
+          "url": "https://github.com/langchain-ai/langgraph/pull/10017",
+          "note": "Adds an explicit type for the existing replay-gap signal in the SDK source."
+        },
+        {
+          "title": "JavaScript SDK reconnect documentation (merged December 4)",
+          "url": "https://github.com/langchain-ai/langgraphjs/pull/3526",
+          "note": "Clarifies how streamResumable relates to server retention and SDK reconnect behavior."
+        },
+        {
+          "title": "JavaScript SDK message replay fix (merged December 4)",
+          "url": "https://github.com/langchain-ai/langgraphjs/pull/3531",
+          "note": "Handles a message ID streamed again by a later run as a new accumulation of fragments."
+        },
+        {
+          "title": "HTML Standard · Last-Event-ID",
+          "url": "https://html.spec.whatwg.org/multipage/server-sent-events.html#the-last-event-id-header",
+          "note": "Defines how the browser sends the last event ID when reestablishing a server-sent events connection."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 3 API release, subsequent SDK changes, and the server-sent events standard. The replay-gap signal supports a practical recovery path that is distinct from waiting for background jobs. The documented retention and reconnect behavior depend on the deployed server and SDK versions. A snapshot may recover the current view without recovering every intermediate event.",
+      "reviewed": "2026-12-07",
+      "updated": "2026-12-07"
+    },
     {
       "title": "Make agent completion account for background work",
       "intro": "Pydantic AI v2.79.0 adds an in-flight work registry and makes its BackgroundTools capability run annotated long-running tools in the background by default. If a tool starts a report export or a verification job, decide what has to finish before the application can mark the task complete.",

@@ -4732,57 +4732,78 @@
     {
       "id": "bit-manipulation",
       "title": "Bit manipulation",
-      "subtitle": "Work directly with the binary representation of values.",
-      "summary": "Bitwise operators let you test, toggle, combine, and clear individual bits. XOR cancels equal pairs; AND with a mask tests a bit; shifts move a bit to a chosen position. These patterns often reduce extra space or repeated work.",
+      "subtitle": "Read binary digits, test a position, and cancel repeated values.",
+      "summary": "Bitwise operators work on matching binary positions. A mask selects which positions to read or change. XOR cancels equal pairs, and shifts help reuse smaller answers.",
       "principles": [
-        "Write a small binary example before applying an operator.",
-        "Use AND with a mask to test bits and OR to turn selected bits on.",
-        "XOR is useful when equal values cancel in pairs.",
-        "For a positive integer, n & (n − 1) clears its lowest set bit."
+        "Count positions from the right starting at 0. Position k has value 2 to the power k.",
+        "Use 1 << k to make a mask for position k. AND tests the bit, OR sets it, and XOR toggles it.",
+        "For a positive integer, n & (n − 1) clears the rightmost 1.",
+        "For a nonnegative integer, n >> 1 drops its rightmost bit and n & 1 extracts that bit."
       ],
       "conceptFrames": {
         "items": [
-          "b3",
-          "b2",
-          "b1",
-          "b0"
+          "b4 = 1",
+          "b3 = 0",
+          "b2 = 1",
+          "b1 = 1",
+          "b0 = 0"
         ],
         "frames": [
           {
             "active": [
               0,
-              1,
               2,
               3
             ],
-            "caption": "XOR compares corresponding bits: equal bits produce 0, different bits produce 1.",
-            "state": "1011 ⊕ 0110 = 1101"
+            "state": "10110 = 16 + 4 + 2 = 22",
+            "caption": "The tiles show the five original bits. Position b0 is the ones place on the right."
           },
           {
             "active": [
               2
             ],
-            "caption": "A mask with one bit set isolates that position with AND.",
-            "state": "1011 & 0100 = 0000 · bit 2 is clear"
+            "state": "10110 & 00100 = 00100",
+            "caption": "Keep only position b2. A nonzero result means this bit is set."
+          },
+          {
+            "active": [
+              4
+            ],
+            "state": "10110 | 00001 = 10111",
+            "caption": "Set b0. OR leaves the other positions alone."
+          },
+          {
+            "active": [
+              2,
+              4
+            ],
+            "state": "10110 ^ 00101 = 10011",
+            "caption": "Toggle b2 from 1 to 0 and b0 from 0 to 1. The zero bits of the mask leave the other positions alone."
+          },
+          {
+            "active": [
+              2,
+              4
+            ],
+            "state": "10011 ^ 00101 = 10110",
+            "caption": "Toggling the same positions a second time restores their original values."
           },
           {
             "active": [
               0,
-              1,
               2,
               3
             ],
-            "caption": "Subtracting one flips the lowest set bit and the trailing zeros; AND keeps the rest.",
-            "state": "1011000 & 1010111 = 1010000"
+            "state": "10110 >> 1 = 01011",
+            "caption": "Move the digits one position right. The result is 11 in decimal."
           },
           {
             "active": [
-              0,
-              2,
-              3
+              3,
+              4
             ],
-            "caption": "The same operator rules combine to cancel pairs, count set bits, or build compact state masks.",
-            "state": "Each operation is constant time for a fixed-width integer"
+            "state": "10110 & 10101 = 10100",
+            "caption": "Starting at 10110, subtracting 1 clears b1 and changes trailing b0 to 1. AND retains only the common bits."
           }
         ]
       },
@@ -4793,51 +4814,66 @@
           "number": 136,
           "url": "https://leetcode.com/problems/single-number/",
           "prompt": "Every value appears twice except one. Find the value that appears once using constant extra space.",
-          "why": "XOR is associative, x ⊕ x = 0, and x ⊕ 0 = x. Repeated pairs cancel regardless of order.",
+          "why": "XOR all the values into one running result. Each pair cancels to zero and zero leaves the other values unchanged.",
           "visual": {
             "items": [
-              4,
-              1,
-              2,
-              1,
-              2
+              6,
+              3,
+              5,
+              6,
+              3
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "Start with zero; XOR it with the first value.",
-                "state": "result = 0 ⊕ 4 = 4"
+                "state": "0 ^ 6 = 6",
+                "caption": "The first value becomes the running result."
               },
               {
                 "active": [
-                  0,
                   1
                 ],
-                "caption": "XOR in 1; no pair has cancelled yet.",
-                "state": "result = 4 ⊕ 1 = 5"
+                "state": "110 ^ 011 = 101 → result 5",
+                "caption": "Compare the binary digits one position at a time."
               },
               {
                 "active": [
-                  0,
-                  1,
                   2
                 ],
-                "caption": "XOR in 2, then its later duplicate will cancel it.",
-                "state": "result = 5 ⊕ 2 = 7"
+                "state": "101 ^ 101 = 000 → result 0",
+                "caption": "Identical bit patterns cancel. Keep scanning."
               },
               {
                 "active": [
-                  1,
-                  2,
-                  3,
+                  3
+                ],
+                "state": "0 ^ 6 = 6",
+                "caption": "The next value changes the result from zero to six."
+              },
+              {
+                "active": [
                   4
                 ],
-                "caption": "The pair of 1s cancels to zero; then the pair of 2s cancels too.",
-                "state": "4 ⊕ 1 ⊕ 2 ⊕ 1 ⊕ 2 = 4"
+                "state": "6 ^ 3 = 5 · Result 5",
+                "caption": "The full scan leaves only the contribution of the unpaired value."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "nums = [6,3,5,6,3].",
+            "output": "5.",
+            "steps": [
+              "Start with running result 0. XOR the first 6 to get 6.",
+              "XOR in 3. In binary, 110 ^ 011 = 101, so the result is 5.",
+              "XOR in the input value 5. The result becomes 0 because the two bit patterns are equal.",
+              "Continue through the last 6 and 3. The running results are 6 and then 5. Return 5.",
+              "Quick check. What happens if the two 6s trade places with the two 3s? The result stays 5. Pair cancellation works in any order."
+            ],
+            "whyItWorks": "In each bit position, XOR returns 1 when an odd number of input bits are 1. Each duplicated value contributes an even number to every position. The one unpaired value supplies the remaining bits.",
+            "cost": "For n fixed-width integers, scan the input once and do one XOR per value. That is O(n) time and O(1) extra space.",
+            "pitfall": "Keep scanning when the running result reaches zero. The answer is the XOR of the whole list, and the argument depends on the problem’s pairing rule."
           }
         },
         {
@@ -4846,9 +4882,10 @@
           "number": 191,
           "url": "https://leetcode.com/problems/number-of-1-bits/",
           "prompt": "Return the number of set bits in a positive integer.",
-          "why": "Repeatedly apply n & (n − 1); each operation removes exactly the lowest set bit, so the loop runs once per 1-bit.",
+          "why": "Subtracting one changes the lowest set bit and the zeros after it. AND with the original clears just that set bit.",
           "visual": {
             "items": [
+              "b4",
               "b3",
               "b2",
               "b1",
@@ -4861,30 +4898,44 @@
                   1,
                   3
                 ],
-                "caption": "11 in binary has three set bits. Clear the rightmost one.",
-                "state": "1011 → 1010 · count = 1"
+                "state": "Start 11010 · Count 0",
+                "caption": "The highlighted positions contain 1s in the original number."
               },
               {
                 "active": [
                   0,
                   1
                 ],
-                "caption": "Clear the next lowest set bit.",
-                "state": "1010 → 1000 · count = 2"
+                "state": "11010 & 11001 = 11000 · Count 1",
+                "caption": "The current 1s are b4 and b3. The first operation cleared b1."
               },
               {
                 "active": [
                   0
                 ],
-                "caption": "Clear the last set bit.",
-                "state": "1000 → 0000 · count = 3"
+                "state": "11000 & 10111 = 10000 · Count 2",
+                "caption": "Only b4 remains after clearing b3."
               },
               {
                 "active": [],
-                "caption": "No set bits remain, so the number of iterations is the answer.",
-                "state": "answer = 3"
+                "state": "10000 & 01111 = 00000 · Result 3",
+                "caption": "The last 1 is gone. The number of removals is the answer."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "n = 26 (11010 in binary).",
+            "output": "3.",
+            "steps": [
+              "Initialize a count to 0. Work while n is nonzero.",
+              "Compute 11010 & 11001 = 11000. The value becomes 24 and the count becomes 1.",
+              "Compute 11000 & 10111 = 10000. The value becomes 16 and the count becomes 2.",
+              "Compute 10000 & 01111 = 00000. One more 1 disappeared. Stop at zero and return 3.",
+              "Quick check. How many iterations does 32 take? One. Its binary form 100000 has a single set bit."
+            ],
+            "whyItWorks": "Subtracting one turns the rightmost 1 into 0, turns the zeros to its right into 1s, and leaves the digits to its left unchanged. AND zeros the changed position and all positions to its right, removing exactly one set bit.",
+            "cost": "The loop makes k iterations for k set bits. For the problem’s fixed-width integers this is O(k) time and O(1) extra space.",
+            "pitfall": "Use n = n & (n − 1) and increment after each removal. If the value is already zero, the count is zero."
           }
         },
         {
@@ -4893,7 +4944,7 @@
           "number": 338,
           "url": "https://leetcode.com/problems/counting-bits/",
           "prompt": "For every integer from 0 through n, return how many 1-bits it contains.",
-          "why": "The count for i is the count for i >> 1 plus i & 1. The smaller value is already computed, giving a linear dynamic program.",
+          "why": "Drop the rightmost bit to find a smaller number whose count you already know, then add the bit you dropped.",
           "visual": {
             "items": [
               0,
@@ -4901,47 +4952,114 @@
               2,
               3,
               4,
-              5
+              5,
+              6
             ],
             "frames": [
+              {
+                "active": [
+                  0
+                ],
+                "state": "answer[0] = 0",
+                "caption": "The base case has zero 1s."
+              },
               {
                 "active": [
                   0,
                   1
                 ],
-                "caption": "0 has no set bits; 1 adds its low bit to the count for 0.",
-                "state": "counts: [0, 1]"
+                "state": "answer[1] = answer[0] + 1 = 1",
+                "caption": "The binary digit 1 is the only bit in this number."
               },
               {
                 "active": [
                   1,
                   2
                 ],
-                "caption": "2 is 10₂, so it has the same count as 1 after shifting right.",
-                "state": "dp[2] = dp[1] + 0 = 1"
+                "state": "answer[2] = answer[1] + 0 = 1",
+                "caption": "10 becomes 1 after dropping its trailing 0."
               },
               {
                 "active": [
-                  2,
+                  1,
                   3
                 ],
-                "caption": "3 is odd, so add its low bit to the count for 1.",
-                "state": "dp[3] = dp[1] + 1 = 2"
+                "state": "answer[3] = answer[1] + 1 = 2",
+                "caption": "11 becomes 1 after dropping its trailing 1."
               },
               {
                 "active": [
                   2,
-                  3,
-                  4,
+                  4
+                ],
+                "state": "answer[4] = answer[2] + 0 = 1",
+                "caption": "100 becomes 10 after dropping its trailing 0."
+              },
+              {
+                "active": [
+                  2,
                   5
                 ],
-                "caption": "4 reuses dp[2]; 5 reuses dp[2] and adds one for its low bit.",
-                "state": "counts: [0, 1, 1, 2, 1, 2]"
+                "state": "answer[5] = answer[2] + 1 = 2",
+                "caption": "101 becomes 10 after dropping its trailing 1."
+              },
+              {
+                "active": [
+                  3,
+                  6
+                ],
+                "state": "answer[6] = answer[3] + 0 = 2 · Result [0,1,1,2,1,2,2]",
+                "caption": "110 becomes 11 after dropping its trailing 0. All seven answers are ready."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "n = 6. Count the set bits for every integer from 0 through 6.",
+            "output": "[0,1,1,2,1,2,2].",
+            "steps": [
+              "Allocate n + 1 output entries, starting with answer[0] = 0.",
+              "For i = 1, shifting right gives 0 and i & 1 gives 1. So answer[1] = answer[0] + 1 = 1.",
+              "For 2 and 3, the shorter prefix after shifting gives 1. The low bits are 0 and 1, so their counts are 1 and 2.",
+              "For 4 and 5, reuse the count of 2 and add 0 or 1. For 6, reuse the count of 3 and add 0. The new counts are 1, 2, and 2.",
+              "Quick check. If n were 7, what entry would you append? Append 3. The value 7 shifts to 3, whose count is 2, and adds a low bit of 1."
+            ],
+            "whyItWorks": "The digits of i consist of the digits of i >> 1 plus one low bit. Since i >> 1 is smaller for positive i, its answer is already available. Reusing solved smaller cases is dynamic programming.",
+            "cost": "For fixed-width values, make one constant-time update per positive integer through n. Use O(n) time and O(1) extra space besides the required O(n) output.",
+            "pitfall": "Allocate space for n + 1 values, including zero. Read i >> 1 as the index into the table, and add i & 1 as either 0 or 1."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Write 22 as 10110 in binary. From right to left the positions are worth 1, 2, 4, 8, and 16. Add the positions marked 1 to get 16 + 4 + 2. A bitwise operator compares binary digits one position at a time. Leading zeros can align two numbers without changing their values.",
+        "terms": [
+          {
+            "term": "Bit and set bit",
+            "definition": "A binary digit is a bit. A set bit has value 1. A cleared bit has value 0."
+          },
+          {
+            "term": "Mask",
+            "definition": "A number whose 1s select positions you care about. The mask 00100 selects position 2, the fours place."
+          },
+          {
+            "term": "AND, OR, and XOR",
+            "definition": "AND (&) gives 1 if both bits are 1. OR (|) gives 1 if either bit is 1. XOR (^) gives 1 if the bits differ."
+          },
+          {
+            "term": "Shift",
+            "definition": "A shift moves digits left (<<) or right (>>). For a nonnegative number, shifting right one position drops the rightmost bit and divides by two, rounding down."
+          }
+        ],
+        "steps": [
+          "Write both operands in binary with the same number of digits. Keep positions aligned from the right.",
+          "To check whether position 2 is set in 10110, AND it with 00100. The result 00100 is nonzero, so the selected bit was set.",
+          "To change positions, apply OR to turn selected bits on or XOR to toggle them. XOR with the same mask twice restores the original number.",
+          "For set-bit counting, reason about the rightmost 1. Subtracting one flips that 1 and its trailing zeros, then AND preserves the shared prefix and clears the 1. These basic operations use constant time and space for fixed-width integers."
+        ],
+        "check": {
+          "question": "What do 10110 & 01000 and 10110 | 00001 produce in binary?",
+          "answer": "The AND gives 00000 because the eights place is clear. The OR gives 10111 because the ones place becomes 1."
+        }
+      }
     },
     {
       "id": "topological-sort",
@@ -7101,5 +7219,5 @@
       }
     }
   ],
-  "featuredTopicId": "monotonic-stack"
+  "featuredTopicId": "bit-manipulation"
 }
