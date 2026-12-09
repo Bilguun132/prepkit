@@ -5272,14 +5272,13 @@
     {
       "id": "dijkstra-shortest-paths",
       "title": "Dijkstra and weighted paths",
-      "subtitle": "Expand the best known route first and relax its outgoing edges.",
-      "summary": "For nonnegative edge weights, Dijkstra’s algorithm settles the smallest tentative distance first. Relaxing an edge means replacing a neighbor’s distance when the route through the current node is better. A priority queue selects the next candidate; stale entries are skipped. Unlike ordinary BFS, this handles edges with different costs.",
+      "subtitle": "Find the cheapest routes when links have different costs.",
+      "summary": "Dijkstra’s algorithm uses a priority queue to expand the cheapest known route. A better route can replace an earlier estimate before the destination is settled.",
       "principles": [
-        "Initialize the source distance to zero and all others to infinity; push (0, source) into a min-heap.",
-        "Pop the smallest candidate. Skip it if its cost is larger than the node’s best recorded distance.",
-        "Relax each outgoing edge with candidate = distance + weight; push only strict improvements.",
-        "A target can be returned when popped with its current best distance, not when first discovered. Negative edges invalidate the settling argument.",
-        "With lazy heap entries, the general bound is O((V + E) log(V + E)) time and O(V + E) space. Other monotone path objectives can use the same best-first structure."
+        "Start with cost 0 at the source and infinity for every other node. Put the source in a min-heap.",
+        "Each heap entry is a candidate route. Skip a popped candidate if its cost is higher than the current best cost for that node.",
+        "For each outgoing edge, add its weight to the popped cost. Record and enqueue the candidate only if it improves the neighbor’s best cost.",
+        "With nonnegative edge weights, a current best entry is final when popped. That is when you can return a requested destination."
       ],
       "conceptFrames": {
         "items": [
@@ -5293,8 +5292,8 @@
             "active": [
               0
             ],
-            "caption": "Start at S. Edges are S→A:4, S→B:1, B→A:2, A→T:1, B→T:7.",
-            "state": "dist = [0, ∞, ∞, ∞] · heap = [(0,S)]"
+            "state": "Distances [0,∞,∞,∞] · Next (0,S)",
+            "caption": "Start at S. Directed roads are S → A at 4, S → B at 1, B → A at 2, B → T at 7, and A → T at 1."
           },
           {
             "active": [
@@ -5302,8 +5301,8 @@
               1,
               2
             ],
-            "caption": "Set tentative distances from S; B is cheaper and will be popped first.",
-            "state": "dist = [0, 4, 1, ∞] · heap = [(1,B),(4,A)]"
+            "state": "Distances [0,4,1,∞] · Next (1,B)",
+            "caption": "Pop S and try both roads. B has the cheapest pending route."
           },
           {
             "active": [
@@ -5311,26 +5310,30 @@
               1,
               3
             ],
-            "caption": "Through B, improve A from 4 to 3 and discover T at cost 8.",
-            "state": "dist = [0, 3, 1, 8] · heap includes (3,A),(4,A),(8,T)"
+            "state": "Distances [0,3,1,8] · Next (3,A)",
+            "caption": "Pop B at cost 1. Through B, improve A from 4 to 3 and discover T at 8."
           },
           {
             "active": [
               1,
               3
             ],
-            "caption": "Pop A at cost 3 and improve T to 4. The old (4,A) entry is stale and gets skipped.",
-            "state": "dist = [0, 3, 1, 4]"
+            "state": "Distances [0,3,1,4] · T improved from 8 to 4",
+            "caption": "Pop A at 3 and try its road to T. The new route costs 3 + 1."
           },
           {
             "active": [
-              0,
-              2,
-              1,
+              1
+            ],
+            "state": "Skip (4,A) · Recorded distance for A is 3",
+            "caption": "For equal heap costs this trace visits A before T. The old entry for A cannot improve any route."
+          },
+          {
+            "active": [
               3
             ],
-            "caption": "Pop T at its best cost. The route S→B→A→T costs 1+2+1=4.",
-            "state": "answer = 4 · discovery alone did not settle T"
+            "state": "Pop (4,T) · Result 4",
+            "caption": "T has the cheapest valid pending route. It follows S → B → A → T, with cost 1 + 2 + 1."
           }
         ]
       },
@@ -5341,7 +5344,7 @@
           "number": 743,
           "url": "https://leetcode.com/problems/network-delay-time/",
           "prompt": "Return the earliest time at which every node receives a signal from the starting node, or −1 if any node is unreachable.",
-          "why": "Run Dijkstra on directed nonnegative travel times. The answer is the maximum finite shortest distance; return −1 if any node remains at infinity.",
+          "why": "Find the earliest arrival for each node, then wait until the last of those arrivals.",
           "visual": {
             "items": [
               "1",
@@ -5354,37 +5357,55 @@
                 "active": [
                   1
                 ],
-                "caption": "Source 2 sends along edges 2→1:1, 2→3:1, 3→4:1.",
-                "state": "dist = [∞, 0, ∞, ∞]"
+                "state": "Arrival times [∞,0,∞,∞]",
+                "caption": "Node 2 has the signal at time 0."
               },
               {
                 "active": [
-                  0,
                   1,
+                  0,
                   2
                 ],
-                "caption": "Relax both outgoing edges of source 2. Nodes 1 and 3 receive the signal at time 1.",
-                "state": "dist = [1, 0, 1, ∞]"
+                "state": "Arrival times [1,0,1,∞]",
+                "caption": "The two outgoing edges of 2 each take one unit of time."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "Pop (1,1) · No outgoing edges",
+                "caption": "Node 1 receives the signal and adds no candidates."
               },
               {
                 "active": [
                   2,
                   3
                 ],
-                "caption": "Settling node 3 unlocks node 4 at time 2.",
-                "state": "dist = [1, 0, 1, 2]"
+                "state": "Pop (1,3) · Arrival times [1,0,1,2]",
+                "caption": "The outgoing edge from 3 puts node 4 at time 1 + 1."
               },
               {
                 "active": [
-                  0,
-                  1,
-                  2,
                   3
                 ],
-                "caption": "All nodes are reachable. The slowest shortest arrival determines the answer.",
-                "state": "max distance = 2"
+                "state": "Pop (2,4) · Result 2",
+                "caption": "The last arrival is node 4 at time 2."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "times = [[2,1,1],[2,3,1],[3,4,1]], n = 4, k = 2. Each triple is [from,to,delay].",
+            "output": "2.",
+            "steps": [
+              "Start the signal at node 2 at time 0. The other three arrival times start at infinity.",
+              "Pop node 2 and send along both outgoing edges. Nodes 1 and 3 can each receive the signal at time 1.",
+              "Pop node 1 at time 1. It has no outgoing edges. Pop node 3 at time 1 and discover node 4 at time 2.",
+              "Pop node 4 at time 2. The arrival times for nodes 1 through 4 are [1,0,1,2]. Everyone has received the signal by the maximum of those times, 2.",
+              "Quick check. If you remove the edge 3 → 4, what is the answer? Return −1, since node 4 stays at infinity."
+            ],
+            "whyItWorks": "The signal can move down multiple edges at once. Dijkstra finds the earliest arrival at each node, so the latest of these earliest arrivals determines when the last node receives it.",
+            "cost": "For n nodes and m listed edges, a lazy heap uses O(n + (m + 1) log(m + 2)) time and O(n + m) space. The heap may store candidates from multiple incoming edges.",
+            "pitfall": "Keep the edges directed and check for unreachable nodes before taking the maximum. The costs along one path add, while the arrivals of different nodes overlap."
           }
         },
         {
@@ -5393,61 +5414,65 @@
           "number": 1631,
           "url": "https://leetcode.com/problems/path-with-minimum-effort/",
           "prompt": "Move through a height grid and minimize the largest absolute height difference along the route.",
-          "why": "Replace additive relaxation with candidate = max(effort_so_far, abs(height[u] − height[v])). Taking another edge cannot lower the current effort, so the minimum-effort heap candidate can be settled safely.",
+          "why": "Track the worst single jump so far. Extending a route keeps or increases this maximum, so a min-heap can settle the best effort.",
           "visual": {
             "items": [
               "1",
-              "2",
-              "2",
-              "3",
+              "7",
               "8",
-              "2",
-              "5",
               "3",
-              "5"
+              "4",
+              "7"
             ],
             "frames": [
               {
                 "active": [
                   0,
                   1,
-                  2,
-                  5,
-                  8
+                  3
                 ],
-                "caption": "Grid rows are [1,2,2], [3,8,2], [5,3,5]. The top/right route ends with a jump of 3.",
-                "state": "route 1→2→2→2→5 · effort = 3"
+                "state": "Start at cell 0 · Candidates (2,3) and (6,1)",
+                "caption": "The first three tiles are the top row. Each candidate shows (effort, tile index)."
               },
               {
                 "active": [
-                  0,
                   3,
-                  6
+                  4
                 ],
-                "caption": "Explore the left side: jumps 1→3 and 3→5 are both 2.",
-                "state": "candidate effort = max(2,2) = 2"
+                "state": "Pop (2,3) · Improve cell 4 to effort 2",
+                "caption": "Moving from height 3 to 4 adds a jump of 1. The largest jump is still 2."
               },
               {
                 "active": [
-                  6,
-                  7,
-                  8
+                  4,
+                  1,
+                  5
                 ],
-                "caption": "Continue 5→3→5; both jumps are 2, so the route effort stays 2.",
-                "state": "bottom route effort = 2"
+                "state": "Pop (2,4) · Cells 1 and 5 now have effort 3",
+                "caption": "Both 7s are three units higher. This improves cell 1 from 6 and discovers the target at cell 5."
               },
               {
                 "active": [
-                  0,
-                  3,
-                  6,
-                  7,
-                  8
+                  5
                 ],
-                "caption": "When the target is popped at effort 2, no smaller-effort route remains pending.",
-                "state": "minimum effort = 2"
+                "state": "Pop (3,5) · Result 3",
+                "caption": "Heap ties can be visited in any order. The target’s best valid pop gives effort 3."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "heights = [[1,7,8],[3,4,7]]. Move between neighboring cells that share an edge.",
+            "output": "3.",
+            "steps": [
+              "Start in the top-left cell at height 1 and effort 0. Moving right to 7 gives effort 6. Moving down to 3 gives effort 2.",
+              "Pop the height 3 cell at effort 2. Move right to 4. The last jump costs 1, so the path effort remains max(2,1) = 2.",
+              "Pop the height 4 cell. It can reach the height 7 destination at effort max(2,3) = 3. It can also reach the upper height 7 with effort 3, improving that earlier estimate of 6.",
+              "Once the destination is popped at effort 3, return 3. The route along the bottom has jumps of 2, 1, and 3, whose maximum is 3.",
+              "Quick check. What if you used the sum of jumps along that bottom route? You would get 6, which answers a different question. The required effort is 3."
+            ],
+            "whyItWorks": "A route’s maximum jump never decreases when you add another step. The first valid pop at a cell therefore has the best effort. A larger effort at the same cell offers no advantage on a shared next jump.",
+            "cost": "Each of the R × C cells has at most four neighbors. Trying the edges and pushing heap candidates takes O(RC log(RC + 1)) time and O(RC) space.",
+            "pitfall": "Use max(current effort, absolute height difference) and check all four in-bounds neighbors. Testing only moves right and down can miss a route on a larger grid."
           }
         },
         {
@@ -5456,7 +5481,7 @@
           "number": 1514,
           "url": "https://leetcode.com/problems/path-with-maximum-probability/",
           "prompt": "Find the path with the largest product of edge success probabilities, returning zero if the destination is unreachable.",
-          "why": "Start the source probability at 1 and use a max-heap (negative probabilities with Python heapq). Relax by multiplication and keep larger values. Since probabilities are in [0,1], extending a path cannot improve its product.",
+          "why": "Multiply the path’s probabilities and process the largest product first. Each edge probability is at most 1, so extending a path never raises the product.",
           "visual": {
             "items": [
               "0",
@@ -5468,8 +5493,8 @@
                 "active": [
                   0
                 ],
-                "caption": "Edges 0↔1:0.5, 1↔2:0.5, 0↔2:0.2; start at node 0.",
-                "state": "best = [1, 0, 0]"
+                "state": "Best probabilities [1,0,0]",
+                "caption": "The empty path at the source succeeds with probability 1."
               },
               {
                 "active": [
@@ -5477,30 +5502,73 @@
                   1,
                   2
                 ],
-                "caption": "Discover node 1 with probability 0.5 and node 2 with probability 0.2.",
-                "state": "max-heap next = (0.5,1)"
+                "state": "Best probabilities [1,0.5,0.2] · Next (0.5,1)",
+                "caption": "The direct edge to 2 creates a candidate. The larger candidate for node 1 goes first."
               },
               {
                 "active": [
                   1,
                   2
                 ],
-                "caption": "Through node 1, improve node 2 because 0.5×0.5 exceeds 0.2.",
-                "state": "best[2] = 0.25"
+                "state": "0.5 × 0.5 = 0.25 · Best probabilities [1,0.5,0.25]",
+                "caption": "The route through 1 improves the result for node 2."
               },
               {
                 "active": [
-                  0,
-                  1,
                   2
                 ],
-                "caption": "Pop node 2 with probability 0.25. Returning when it was first discovered would have been incorrect.",
-                "state": "maximum probability = 0.25"
+                "state": "Pop (0.25,2) · Result 0.25",
+                "caption": "Node 2 has the largest valid candidate. This finalizes the best probability."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "n = 3, edges = [[0,1],[1,2],[0,2]], succProb = [0.5,0.5,0.2], start = 0, end = 2. Edges are undirected.",
+            "output": "0.25.",
+            "steps": [
+              "Start at 0 with probability 1. Initialize the other best probabilities to 0.",
+              "From node 0, the best candidates are node 1 at 0.5 and node 2 at 0.2. Use a max-heap to pop the larger candidate first.",
+              "From node 1 at 0.5, going to node 2 gives 0.5 × 0.5 = 0.25, improving its old estimate of 0.2.",
+              "Pop node 2 at 0.25 and return it. The lower-probability entry for node 2 can be ignored.",
+              "Quick check. If edge 0 ↔ 2 had probability 0.3, which route would win? The direct route at 0.3 beats the two-edge product of 0.25."
+            ],
+            "whyItWorks": "Extending a path multiplies its probability by a number between 0 and 1. Once the target’s current best candidate is the largest in the heap, any unfinished route can only stay at its present probability or decrease.",
+            "cost": "For n nodes and m edges, reading both directions gives O(n + (m + 1) log(m + 2)) time with a lazy heap and O(n + m) space.",
+            "pitfall": "Keep larger products and return on a valid pop. In Python’s min-heap, storing negative products makes the highest probability leave first. Convert back to a positive value before multiplying."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Picture roads with different travel times. A direct road may take four minutes while two shorter roads take three in total. Track the cheapest route discovered to every stop. Expand the stop with the smallest known time next, because driving along more nonnegative-time roads can only keep or increase that time.",
+        "terms": [
+          {
+            "term": "Weighted graph",
+            "definition": "A set of locations called nodes, with links called edges. A weight is a cost attached to an edge. A directed edge can be followed only in its arrow direction."
+          },
+          {
+            "term": "Source and tentative distance",
+            "definition": "The source is the starting node. A tentative distance is the best cost found so far. Infinity means you have found no route yet."
+          },
+          {
+            "term": "Min-heap",
+            "definition": "A priority queue where popping removes the smallest key. Here a key is the cost of a candidate route."
+          },
+          {
+            "term": "Relax and settle",
+            "definition": "Relax an edge by testing whether it improves a neighbor’s route. Settle a node when its current best entry leaves the heap and the algorithm can finalize its cost."
+          }
+        ],
+        "steps": [
+          "Store outgoing neighbors with their edge weights. Set the source distance to 0 and push its candidate.",
+          "Pop the cheapest candidate. If a newer candidate already improved that node, ignore the old entry. Otherwise its cost is final.",
+          "Try each outgoing edge and push every strict improvement. If a cheaper path to the popped node existed, it would have crossed into a still-unsettled node at a smaller cost. That smaller candidate would have left the heap first.",
+          "Stop at the requested destination’s valid pop, or run to exhaustion for all distances. With V nodes and E edges, the lazy heap version takes O(V + (E + 1) log(E + 2)) time and O(V + E) space. Each relaxation can add one candidate, and inserting or removing a heap candidate costs logarithmic time."
+        ],
+        "check": {
+          "question": "Suppose you first find T at cost 8 while a candidate for A at cost 3 is waiting. Can you return 8 now if A → T costs 1?",
+          "answer": "Keep going. A can give T cost 4. When T is popped at cost 4 and the entry matches its current best cost, return 4."
+        }
+      }
     },
     {
       "id": "binary-search-on-answer",
@@ -7219,5 +7287,5 @@
       }
     }
   ],
-  "featuredTopicId": "bit-manipulation"
+  "featuredTopicId": "dijkstra-shortest-paths"
 }

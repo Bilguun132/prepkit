@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-08T08:01:39+08:00",
+  "lastUpdated": "2026-12-09T07:59:26+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -5742,6 +5742,190 @@
         ],
         "verify": "Force TURN-only access, constrain one downlink, and kill the assigned worker. Verify audio resilience, track recovery, and rejection of old placement commands."
       }
+    },
+    "parcel-locker-network": {
+      "intro": "Keep one transactional custody record for each parcel and its assigned compartment. Treat authenticated device observations as evidence for transitions, and keep the compartment reserved when the physical outcome is uncertain.",
+      "sections": [
+        {
+          "title": "Scope the physical workflow",
+          "body": "Support a courier scanning a parcel and dropping it into a correctly sized online compartment, an authenticated recipient collecting it, and an operator resolving ambiguous outcomes. A compartment holds one assigned parcel at a time, and the system rejects starting a new action while its locker bank is offline. An already authorized handoff can finish locally. Use door and presence sensors, plus the courier’s parcel scan. The scan associates the intended parcel with the delivery record. The sensors indicate whether something was placed or removed, and cannot establish package identity."
+        },
+        {
+          "title": "Reserve a compartment and authorize a drop-off",
+          "body": "Model locker bank, device identity, compartment, parcel, occupancy assignment, handoff attempt, and observation. Query suitable available compartments and claim one in a PostgreSQL transaction that locks and rechecks the compartment, creates its active assignment, and records the attempt. Use partial unique indexes to enforce one active assignment per compartment and one per parcel, including unresolved assignments. Store an idempotency key for the courier request. The transaction also writes a pending device command to an outbox so a worker can deliver it after commit. Repeated submissions for the same request can return the existing attempt."
+        },
+        {
+          "title": "Confirm a physical transition before reporting success",
+          "body": "The controller processes only current, unexpired actions authorized for its device and compartment. Persist acceptance before operating and deduplicate repeat commands by attempt ID. Then record observations locally, including door state and object presence after closure. Send events with a stable event ID, attempt ID, and device sequence. Deduplicate observations by event ID in the same transaction that updates custody. Accept a final transition only when the event belongs to the active attempt and its required observations are complete. A consistent closed and occupied reading following the courier’s drop-off makes the parcel ready. Queue the recipient notification in the same transaction. On pickup, verify recipient entitlement and allow one active attempt. A consistent closed and empty reading after that attempt changes custody to collected and frees the compartment."
+        },
+        {
+          "title": "Handle redelivery, outages, and uncertain custody",
+          "body": "A broker acknowledgment means receipt at the transport layer. Keep the controller’s events in its local log until the backend acknowledges their durable application or retention for reconciliation. Apply observations by device sequence within the current device incarnation and attempt. Deduplicate event IDs and wait for missing observations before finalizing a handoff. If the controller restarts between accepting an action and confirming what physically happened, use its recorded attempt and fresh sensor state to reconcile. Avoid repeating a physical action with an uncertain outcome. Keep the compartment unavailable until reliable evidence or a logged operator inspection resolves it. Expiry by itself cannot make an uncertain compartment free."
+        },
+        {
+          "title": "Serve status and verify the boundary",
+          "body": "Return authorized parcel status from committed custody state, showing pending or needs assistance when evidence is incomplete. A public availability display can derive counts from allocation state, but every drop-off claims a compartment through the transaction. Test concurrent attempts for the last suitable space, a repeated device event, reordered observations, and a controller power loss just after a door operation. Verify that no extra compartment becomes available and no notification claims a handoff before it is confirmed. Monitor stuck attempts, reconciliation time, and the fraction of compartments held for inspection."
+        }
+      ],
+      "board": [
+        {
+          "title": "Drop off a parcel",
+          "steps": [
+            {
+              "name": "Courier app",
+              "detail": "Sends the parcel scan, required size, and request ID."
+            },
+            {
+              "name": "Locker API and custody store",
+              "detail": "Claim one compartment and record an authorized attempt.",
+              "stackIds": [
+                "custody-db"
+              ]
+            },
+            {
+              "name": "Device gateway",
+              "detail": "Delivers the committed action while the locker is online.",
+              "stackIds": [
+                "mqtt"
+              ]
+            },
+            {
+              "name": "Locker controller and sensors",
+              "detail": "Record the door sequence and occupied state after closure.",
+              "stackIds": [
+                "local-log"
+              ]
+            },
+            {
+              "name": "Custody service",
+              "detail": "Confirms the drop-off once and records a recipient notification.",
+              "stackIds": [
+                "custody-db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Collect a parcel",
+          "steps": [
+            {
+              "name": "Recipient app",
+              "detail": "Reads committed parcel status and requests pickup."
+            },
+            {
+              "name": "Locker API",
+              "detail": "Checks entitlement and records one active pickup attempt.",
+              "stackIds": [
+                "custody-db"
+              ]
+            },
+            {
+              "name": "Locker controller and sensors",
+              "detail": "Report closure and an empty compartment for the attempt.",
+              "stackIds": [
+                "mqtt",
+                "local-log"
+              ]
+            },
+            {
+              "name": "Custody service",
+              "detail": "Confirms collection and releases the compartment.",
+              "stackIds": [
+                "custody-db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover after a device disconnects",
+          "steps": [
+            {
+              "name": "Custody store",
+              "detail": "Keeps the active assignment while the handoff is unresolved.",
+              "stackIds": [
+                "custody-db"
+              ]
+            },
+            {
+              "name": "Locker controller",
+              "detail": "Replays committed evidence after reconnecting.",
+              "stackIds": [
+                "local-log",
+                "mqtt"
+              ]
+            },
+            {
+              "name": "Custody service",
+              "detail": "Applies valid evidence once or sends the handoff for inspection.",
+              "stackIds": [
+                "custody-db"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "custody-db",
+          "name": "PostgreSQL custody and allocation tables",
+          "role": "Authoritative assignments, handoff outcomes, and pending notifications.",
+          "reason": "A row-lock transaction serializes requests for the same compartment. A partial unique index enforces one active assignment, and the state transition and its outbox row can commit together.",
+          "tradeoff": "Some assignments remain reserved while awaiting inspection. The system trades immediately available capacity for accurate custody.",
+          "highlight": true
+        },
+        {
+          "id": "mqtt",
+          "name": "MQTT 5 with QoS 1",
+          "role": "Bidirectional delivery between the cloud gateway and locker controllers.",
+          "reason": "QoS 1 supports at-least-once delivery under its session guarantees. Stable application event IDs handle duplicate delivery and application acknowledgments confirm durable processing.",
+          "tradeoff": "Delivery acknowledgment does not prove hardware acted or the custody transition committed. Track outcome and message receipt separately.",
+          "highlight": true
+        },
+        {
+          "id": "local-log",
+          "name": "SQLite controller event log",
+          "role": "Buffers recorded observations across disconnects and restarts.",
+          "reason": "A local transaction stores the attempt and its event sequence. WAL with full synchronization improves power-loss durability when the storage honors sync operations.",
+          "tradeoff": "Syncing adds write latency. A sensor reading lost before its commit can still leave the physical outcome uncertain.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Reserve and deposit one parcel, authorize and confirm pickup, show committed status, and resolve ambiguous device outcomes.",
+        "constraints": "One parcel per compartment, online authorization, local evidence buffering, and no automatic reuse when a handoff is uncertain.",
+        "outOfScope": "Starting new handoffs offline, courier route planning, and multi-parcel compartments.",
+        "entities": "Locker bank and device identity, compartment, parcel and recipient, active assignment, handoff attempt, event ID and sequence.",
+        "interfaces": [
+          {
+            "call": "POST /drop-offs",
+            "purpose": "Reserve a suitable compartment for a scanned parcel and create a handoff attempt."
+          },
+          {
+            "call": "POST /parcels/{id}/pickup",
+            "purpose": "Authorize the recipient and create or resume a pickup attempt."
+          },
+          {
+            "call": "GET /parcels/{id}",
+            "purpose": "Return committed custody status for authorized users."
+          },
+          {
+            "call": "Controller command and observation channels",
+            "purpose": "Deliver scoped actions and record door and presence observations."
+          }
+        ],
+        "baseline": "Claim a compartment in a transaction, dispatch the action, and wait for observations bound to that attempt. Confirm custody and notify the recipient after a recorded drop-off. Release the space only after confirmed pickup.",
+        "deepDives": [
+          {
+            "question": "Two couriers ask for the last available compartment. What keeps both from getting it?",
+            "response": "The reservation transaction locks the compartment and rechecks the current state. The unique active assignment rule enforces the invariant. The other request can retry another compartment or report that none is available."
+          },
+          {
+            "question": "The locker went offline after it received a pickup command. Should the backend free the compartment?",
+            "response": "Keep it assigned and show pickup pending. Reconcile the logged door sequence and final presence reading when the controller reconnects. If evidence is incomplete, request inspection. Retaining the slot uses capacity, but it avoids giving the next courier a compartment that may still contain a parcel."
+          }
+        ],
+        "verify": "Race two reservations, replay duplicate and out-of-order device events, and power-cycle a test controller during pickup. Check the custody history, notification count, and compartment availability."
+      }
     }
   },
   "systems": [
@@ -6314,58 +6498,109 @@
         "Walk through what changes when one receiver’s available bandwidth drops.",
         "Describe the recovery path when the assigned media node stops responding."
       ]
+    },
+    {
+      "id": "parcel-locker-network",
+      "title": "Design a parcel locker network",
+      "topic": "Compartment allocation and physical handoff confirmation",
+      "tag": "Advanced",
+      "scenario": "Couriers drop parcels in shared locker banks and recipients collect them after a notification. Each compartment holds one parcel. Locker controllers can temporarily lose their network connection or power. The service must avoid assigning one compartment twice or reporting pickup before the physical handoff is confirmed.",
+      "guide": [
+        "Define the actions for courier drop-off and recipient pickup. Identify the observations that confirm each.",
+        "Walk through two couriers competing for the last free compartment of the right size.",
+        "Explain what the cloud knows after a controller accepts a request but goes offline before confirming the handoff.",
+        "Show how the locker returns to service after reconciling a delayed or incomplete event history."
+      ]
     }
   ],
   "trend": {
-    "title": "Test which middleware runs in each subagent",
-    "intro": "Deep Agents 0.7.46, released December 7, fixed cases where a valid middleware exclusion stopped a parent agent and its subagent from building. Middleware is code that runs around model or tool calls. In a delegated workflow, verify which hooks each agent actually receives after its provider, model, and role defaults are resolved.",
+    "title": "Verify which environment variables agent commands inherit",
+    "intro": "The December 7 OpenAI Agents SDK Python prerelease adds a broad environment inheritance option for sandbox commands and command hooks. It retains the limited default and documents separate environment settings for stdio MCP servers. Treat each execution path’s environment as part of the deployment configuration.",
     "points": [
       {
-        "title": "Write down the expected hooks for each role",
-        "text": "Record which agent runs an audit hook, review hook, or retry policy. Include the delegation mode and any model override. An isolated subagent and a fork can receive different defaults even when they use the same model."
+        "title": "Start with the limited inheritance mode",
+        "text": "Inventory what each command or tool process needs. Give an executor only the configuration and credentials required for its work, and prefer narrowly scoped credentials for the supported operation. Check that an integration works with the limited environment before evaluating broader inheritance."
       },
       {
-        "title": "Check configuration and behavior",
-        "text": "Build the parent and its subagents with the same shared settings used in production, then make a small delegated call with a stub model and tool. Use test hooks to record which role ran each action and how many times. Check that a shared exclusion can match a parent hook even if that hook is absent in the child."
+        "title": "Exercise the process that runs the command",
+        "text": "Use dummy variables on a test executor. Put a required sentinel in the intended child environment and an unrelated sentinel in the executor. Check only presence or absence, with dummy values. Run the test in a fresh session, after restoring that session, and for a command hook if you use one."
       },
       {
-        "title": "Cover inherited and overridden settings",
-        "text": "Run the check with a subagent that inherits its model and one that overrides it. Assert that an unknown exclusion fails in the expected scope. When a required approval hook is part of the design, verify with a stub that the tool stays paused until approval and that the event is attributed to the correct role."
+        "title": "Test tool subprocesses separately",
+        "text": "Stdio MCP servers run as child processes and the prerelease describes separate environment configuration for them. Test the configured server alongside sandbox commands. Keep a short list of expected variable names per path so a change in executor, hook, or server defaults is visible in review."
       }
     ],
-    "sourceTitle": "Deep Agents · 0.7.46 release",
-    "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.46",
-    "readingTitle": "Deep Agents · Shared middleware exclusion validation",
-    "readingUrl": "https://github.com/langchain-ai/deepagents/pull/8213",
-    "readingSummary": "Explains how parent and subagent stacks apply their exclusions, with validation split between shared settings and subagent additions.",
+    "sourceTitle": "OpenAI Agents SDK · v1.0.0-alpha.5",
+    "sourceUrl": "https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.5",
+    "readingTitle": "Model Context Protocol · stdio transport",
+    "readingUrl": "https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio",
+    "readingSummary": "Describes the client launching the server as a subprocess and communicating over standard input and output.",
     "sources": [
       {
-        "title": "Deep Agents 0.7.46 release (December 7)",
-        "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.46",
-        "note": "Lists two fixes for validating middleware exclusions across parent and subagent stacks."
+        "title": "OpenAI Agents SDK v1.0.0-alpha.5 (December 7 UTC)",
+        "url": "https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.5",
+        "note": "Documents optional broader inheritance for sandbox commands and hooks, a limited default, and separate stdio server settings."
       },
       {
-        "title": "Validate shared middleware exclusions once",
-        "url": "https://github.com/langchain-ai/deepagents/pull/8213",
-        "note": "Assigns validation of shared entries to the parent and checks additional child entries in the child scope. Both stacks still apply their configured exclusions."
-      },
-      {
-        "title": "Handle exclusions with inherited models",
-        "url": "https://github.com/langchain-ai/deepagents/pull/8190",
-        "note": "Shows how a parent middleware exclusion could be checked before the relevant stack existed."
-      },
-      {
-        "title": "Deep Agents subagent documentation",
-        "url": "https://docs.langchain.com/oss/python/deepagents/subagents",
-        "note": "Documents inheritance and custom middleware behavior for isolated and forked subagents."
+        "title": "MCP 2025-11-25 transport specification",
+        "url": "https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio",
+        "note": "Defines the subprocess boundary for stdio servers. Their variable inheritance depends on how the client launches them."
       }
     ],
-    "reviewSummary": "Reviewed the December 7 release, its two middleware fixes, and the documented subagent modes. The changes support a targeted check of effective configuration and runtime behavior for each role. They describe the Deep Agents implementation. Other runtimes can inherit, merge, or validate hooks differently.",
-    "reviewed": "2026-12-08",
-    "updated": "2026-12-08"
+    "reviewSummary": "Reviewed the December 7 prerelease against the stdio subprocess model. The new option makes it worth testing inherited variables at the executor, in hooks, and on session restore. The exact filtering rules are version-specific and environment tests cover only one way a process receives configuration.",
+    "reviewed": "2026-12-09",
+    "updated": "2026-12-09"
   },
-  "featuredSystemId": "group-video-calling",
+  "featuredSystemId": "parcel-locker-network",
   "trendHistory": [
+    {
+      "title": "Test which middleware runs in each subagent",
+      "intro": "Deep Agents 0.7.46, released December 7, fixed cases where a valid middleware exclusion stopped a parent agent and its subagent from building. Middleware is code that runs around model or tool calls. In a delegated workflow, verify which hooks each agent actually receives after its provider, model, and role defaults are resolved.",
+      "points": [
+        {
+          "title": "Write down the expected hooks for each role",
+          "text": "Record which agent runs an audit hook, review hook, or retry policy. Include the delegation mode and any model override. An isolated subagent and a fork can receive different defaults even when they use the same model."
+        },
+        {
+          "title": "Check configuration and behavior",
+          "text": "Build the parent and its subagents with the same shared settings used in production, then make a small delegated call with a stub model and tool. Use test hooks to record which role ran each action and how many times. Check that a shared exclusion can match a parent hook even if that hook is absent in the child."
+        },
+        {
+          "title": "Cover inherited and overridden settings",
+          "text": "Run the check with a subagent that inherits its model and one that overrides it. Assert that an unknown exclusion fails in the expected scope. When a required approval hook is part of the design, verify with a stub that the tool stays paused until approval and that the event is attributed to the correct role."
+        }
+      ],
+      "sourceTitle": "Deep Agents · 0.7.46 release",
+      "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.46",
+      "readingTitle": "Deep Agents · Shared middleware exclusion validation",
+      "readingUrl": "https://github.com/langchain-ai/deepagents/pull/8213",
+      "readingSummary": "Explains how parent and subagent stacks apply their exclusions, with validation split between shared settings and subagent additions.",
+      "sources": [
+        {
+          "title": "Deep Agents 0.7.46 release (December 7)",
+          "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.46",
+          "note": "Lists two fixes for validating middleware exclusions across parent and subagent stacks."
+        },
+        {
+          "title": "Validate shared middleware exclusions once",
+          "url": "https://github.com/langchain-ai/deepagents/pull/8213",
+          "note": "Assigns validation of shared entries to the parent and checks additional child entries in the child scope. Both stacks still apply their configured exclusions."
+        },
+        {
+          "title": "Handle exclusions with inherited models",
+          "url": "https://github.com/langchain-ai/deepagents/pull/8190",
+          "note": "Shows how a parent middleware exclusion could be checked before the relevant stack existed."
+        },
+        {
+          "title": "Deep Agents subagent documentation",
+          "url": "https://docs.langchain.com/oss/python/deepagents/subagents",
+          "note": "Documents inheritance and custom middleware behavior for isolated and forked subagents."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 7 release, its two middleware fixes, and the documented subagent modes. The changes support a targeted check of effective configuration and runtime behavior for each role. They describe the Deep Agents implementation. Other runtimes can inherit, merge, or validate hooks differently.",
+      "reviewed": "2026-12-08",
+      "updated": "2026-12-08"
+    },
     {
       "title": "Recover the agent interface when event replay has a gap",
       "intro": "LangGraph API 1.9.0 added a thread stream that can replay recent events after a reconnect and emits a gap event when it cannot. December 4 SDK changes clarified replay behavior and added a typed gap event in the Python SDK source. This gives a client a signal to replace an incomplete view with persisted state.",
