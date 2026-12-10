@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-09T07:59:26+08:00",
+  "lastUpdated": "2026-12-10T08:06:27+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -5926,6 +5926,182 @@
         ],
         "verify": "Race two reservations, replay duplicate and out-of-order device events, and power-cycle a test controller during pickup. Check the custody history, notification count, and compartment availability."
       }
+    },
+    "database-point-in-time-restore": {
+      "intro": "Store verified PostgreSQL base backups and an uninterrupted archive of their write-ahead logs. Use a durable catalog to select a valid recovery chain and restore it into an isolated cluster.",
+      "sections": [
+        {
+          "title": "Scope and recovery objectives",
+          "body": "Support whole-cluster restores for registered PostgreSQL deployments. An operator can see available recovery ranges, request a restore to a UTC time or named restore point, and inspect the restored cluster. The recovery point objective, or RPO, is the tolerated loss of recent writes during an outage. The recovery time objective, or RTO, is the tolerated time to provide a verified replacement. Start with five minutes and one hour as targets. Treat loss discovered after a long delay according to the retained window. Logical recovery of one table and automatic production cutover are outside the baseline."
+        },
+        {
+          "title": "Capture a base backup and its log chain",
+          "body": "Use pg_basebackup for a physical cluster copy and retain its manifest, checksum information, server major version, data directories, required log range, and cluster system identifier. Start continuous archiving before taking the first backup. A write-ahead log, or WAL, records changes PostgreSQL can replay after the base backup. Save completed segments and timeline history into a versioned bucket in a separate recovery region. Archive acknowledgment follows durable upload and checksum validation. Retry a segment upload using the same identity and flag conflicting bytes. Keep essential external configuration and encryption key access recoverable independently."
+        },
+        {
+          "title": "Publish only supported recovery ranges",
+          "body": "Maintain a catalog in the recovery region for base backups, verified object versions, timelines, archive progress, and restore jobs. A timeline identifies a branch of WAL history, such as after promotion. Advance a chain’s recoverable position only through contiguous WAL on its valid lineage, starting where the base backup requires it. A newer uploaded segment does not close an earlier gap. A fresh base backup that starts after a gap can establish a separate verified range. Keep the files needed by retained recovery points or active restores, including relevant timeline history. Monitor archive lag and backlogged WAL on the source. A time-based WAL switch can reduce delay for quiet clusters with writes, but archive transfer and verification still affect the RPO."
+        },
+        {
+          "title": "Restore and validate before changing traffic",
+          "body": "Select a compatible base backup whose consistent point is no later than the target. Pin its object versions and the required WAL lineage for the job. Download and validate the files, then restore in a network-isolated cluster using the matching PostgreSQL major version. Configure the requested recovery target and whether the boundary transaction is included. Let PostgreSQL replay WAL and confirm that it actually reaches the target. If a required segment or key is missing, keep the job unresolved with the blocking dependency. Validate application records and any known transaction before and after the chosen point. Only an operator-approved cutover grants production write traffic to the replacement."
+        },
+        {
+          "title": "Size the restore path and rehearse failure",
+          "body": "At an effective copy rate of 200 MiB/s, downloading a 1 TiB backup alone takes about 87 minutes. That exceeds a one-hour RTO before replay and verification. Use measured transfer and storage throughput to choose a faster restore path or a prepositioned recovery image for that cluster tier. Exercise a timed restore with recent writes, a missing segment followed by a later upload, a failover timeline branch, and recovery credentials available only from the secondary region. Measure time to the verified cluster and how much recent committed data would have been lost. A manifest check is one step in the drill. Run real database and application probes too."
+        }
+      ],
+      "board": [
+        {
+          "title": "Publish recoverable coverage",
+          "steps": [
+            {
+              "name": "Source PostgreSQL cluster",
+              "detail": "Produces a physical base backup and continuous WAL.",
+              "stackIds": [
+                "postgres-pitr"
+              ]
+            },
+            {
+              "name": "Backup and archive worker",
+              "detail": "Uploads immutable objects with checksums to the recovery region.",
+              "stackIds": [
+                "archive"
+              ]
+            },
+            {
+              "name": "Recovery catalog",
+              "detail": "Records verified versions, timeline ancestry, and contiguous coverage.",
+              "stackIds": [
+                "catalog"
+              ]
+            },
+            {
+              "name": "Operator console",
+              "detail": "Shows recoverable ranges and archive lag."
+            }
+          ]
+        },
+        {
+          "title": "Restore a chosen point",
+          "steps": [
+            {
+              "name": "Operator console",
+              "detail": "Submits a UTC target time or named restore point."
+            },
+            {
+              "name": "Restore planner",
+              "detail": "Selects a compatible base and pins its WAL chain.",
+              "stackIds": [
+                "catalog"
+              ]
+            },
+            {
+              "name": "Recovery worker",
+              "detail": "Reads the pinned versions, checks them, and prepares an isolated cluster.",
+              "stackIds": [
+                "archive",
+                "postgres-pitr"
+              ]
+            },
+            {
+              "name": "Isolated PostgreSQL cluster",
+              "detail": "Replays WAL to the chosen target and pauses for checks.",
+              "stackIds": [
+                "postgres-pitr"
+              ]
+            },
+            {
+              "name": "Operator and validation probes",
+              "detail": "Confirm the recovery point and application state before cutover."
+            }
+          ]
+        },
+        {
+          "title": "Handle a missing segment",
+          "steps": [
+            {
+              "name": "Archive worker",
+              "detail": "Detects an upload or validation failure and retries the segment.",
+              "stackIds": [
+                "archive"
+              ]
+            },
+            {
+              "name": "Recovery catalog",
+              "detail": "Keeps the existing chain bounded at its last verified contiguous segment.",
+              "stackIds": [
+                "catalog"
+              ]
+            },
+            {
+              "name": "Restore planner",
+              "detail": "Offers a supported earlier point or waits for the missing segment.",
+              "stackIds": [
+                "postgres-pitr"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "postgres-pitr",
+          "name": "PostgreSQL base backups and WAL replay",
+          "role": "Captures a physical recovery base and replays subsequent changes.",
+          "reason": "pg_basebackup and its manifest capture a cluster copy. WAL replay can stop at a configured recovery target when the required log segments and timeline history are available.",
+          "tradeoff": "Physical recovery restores a cluster with a compatible PostgreSQL version. The volume of WAL to replay affects restore time.",
+          "highlight": true
+        },
+        {
+          "id": "archive",
+          "name": "Amazon S3 Versioning and Object Lock",
+          "role": "Retains specific backup and WAL bytes in the recovery region.",
+          "reason": "Pin object version IDs in the catalog. Object Lock can protect those versions for an agreed retention period, even if a newer version or delete marker exists at the same key.",
+          "tradeoff": "Retained versions consume storage until their protection expires. Permissions and encryption keys must be available in recovery without relying on the primary region.",
+          "highlight": true
+        },
+        {
+          "id": "catalog",
+          "name": "PostgreSQL recovery catalog",
+          "role": "Authoritative record of verified artifacts, restore plans, and job status.",
+          "reason": "A transaction can pin a set of object versions and record the restore job together. Keep an independent copy of the manifests in the archive so the catalog can be rebuilt.",
+          "tradeoff": "The catalog must stay available independently of the source database. Its coverage calculation can lag fresh uploads.",
+          "highlight": false
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Register a database, inspect recovery coverage, recover to a chosen point, and validate the isolated replacement.",
+        "constraints": "Whole PostgreSQL cluster, compatible versions, recovery region with independent archive access, and explicit RPO and RTO targets.",
+        "outOfScope": "One-table restores, automated production cutover, and active-active database replication.",
+        "entities": "Cluster system ID, base backup manifest, WAL segment, timeline, object version, verified coverage, restore target and job.",
+        "interfaces": [
+          {
+            "call": "GET /clusters/{id}/recovery-ranges",
+            "purpose": "List verified recovery coverage and current archive lag."
+          },
+          {
+            "call": "POST /restores",
+            "purpose": "Request an isolated restore with a target time or restore point."
+          },
+          {
+            "call": "GET /restores/{id}",
+            "purpose": "Show the chosen chain, progress, blocking dependencies, and verification outcome."
+          }
+        ],
+        "baseline": "Archive a verified physical backup and its WAL in the recovery region. Find a compatible base and contiguous chain for the requested target, replay it on an isolated cluster, and validate before cutover.",
+        "deepDives": [
+          {
+            "question": "The newest log is safely stored but a prior segment is missing. Can we restore through it?",
+            "response": "That chain only supports recovery up to its last contiguous verified segment. Flag the gap and retry the missing segment. A later verified base backup may cover later points on its own chain. Publishing coverage takes more bookkeeping, but an operator can see which targets are actually available."
+          },
+          {
+            "question": "How do you know a successful backup can meet the one-hour recovery goal?",
+            "response": "Run timed restores and measure transfer, replay, and application verification separately. A 1 TiB download at 200 MiB/s exceeds an hour on its own. Increase the effective transfer rate or prepare a recovery copy in advance for large clusters, then repeat the drill."
+          }
+        ],
+        "verify": "Create known transactions on both sides of a target and recover in the secondary region. Confirm the expected data, reject a target beyond a WAL gap, and measure the full time to verification."
+      }
     }
   },
   "systems": [
@@ -6511,48 +6687,109 @@
         "Explain what the cloud knows after a controller accepts a request but goes offline before confirming the handoff.",
         "Show how the locker returns to service after reconciling a delayed or incomplete event history."
       ]
+    },
+    {
+      "id": "database-point-in-time-restore",
+      "title": "Design a database backup and point-in-time restore service",
+      "topic": "Recovery coverage, archived transaction logs, and restore verification",
+      "tag": "Advanced",
+      "scenario": "A team operates PostgreSQL clusters and needs to recover from accidental data changes or loss of the primary region. Build a service that records what can be recovered, restores the database to a chosen point in a separate environment, and lets an operator verify it before cutover. Target at most five minutes of data loss after a regional outage and one hour to restore a typical cluster.",
+      "guide": [
+        "Explain the difference between how much data can be lost and how long restoring it takes.",
+        "Trace a full backup and its transaction logs into the recovery region.",
+        "Explain what happens if one log segment is missing or a failover creates a new timeline.",
+        "Show how an operator verifies the exact recovery point before redirecting traffic."
+      ]
     }
   ],
   "trend": {
-    "title": "Verify which environment variables agent commands inherit",
-    "intro": "The December 7 OpenAI Agents SDK Python prerelease adds a broad environment inheritance option for sandbox commands and command hooks. It retains the limited default and documents separate environment settings for stdio MCP servers. Treat each execution path’s environment as part of the deployment configuration.",
+    "title": "Bound concurrent agent tool calls at two levels",
+    "intro": "Pydantic AI 2.80.0, released December 8, adds a configurable limit for concurrently executing tool calls. Vercel’s AI SDK 7.1 added a similar control on December 3. An agent can issue many lookups in one model turn, and several runs can hit the same downstream service at once. Give each run a limit and protect the shared dependency separately.",
     "points": [
       {
-        "title": "Start with the limited inheritance mode",
-        "text": "Inventory what each command or tool process needs. Give an executor only the configuration and credentials required for its work, and prefer narrowly scoped credentials for the supported operation. Check that an integration works with the limited environment before evaluating broader inheritance."
+        "title": "Set a per-run limit for independent work",
+        "text": "Choose a ceiling for active calls based on measured tool latency and resource use. For example, queue independent report lookups once the run reaches its ceiling. Use explicit workflow steps where one action requires the output of another. Decide how long queued work can wait and what the user sees if the queue fills."
       },
       {
-        "title": "Exercise the process that runs the command",
-        "text": "Use dummy variables on a test executor. Put a required sentinel in the intended child environment and an unrelated sentinel in the executor. Check only presence or absence, with dummy values. Run the test in a fresh session, after restoring that session, and for a command hook if you use one."
+        "title": "Protect the shared service as well",
+        "text": "An integer limit of four per run can still allow forty active calls over ten runs. Apply a dependency-wide limit at the database, service, or worker pool with the right scope. Control requests per second and total calls separately when the dependency has those limits. Verify who schedules provider-executed or client-side tools before assuming an SDK setting covers them."
       },
       {
-        "title": "Test tool subprocesses separately",
-        "text": "Stdio MCP servers run as child processes and the prerelease describes separate environment configuration for them. Test the configured server alongside sandbox commands. Keep a short list of expected variable names per path so a change in executor, hook, or server defaults is visible in review."
+        "title": "Test both limits under load",
+        "text": "Use a slow stub tool and run more calls than one run can start. Start several runs at once to check the shared cap. Cancel and fail some calls, then verify that slots are returned, queues stay bounded, and other users can still finish. Track peak in-flight work, queue wait, and errors at both levels."
       }
     ],
-    "sourceTitle": "OpenAI Agents SDK · v1.0.0-alpha.5",
-    "sourceUrl": "https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.5",
-    "readingTitle": "Model Context Protocol · stdio transport",
-    "readingUrl": "https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio",
-    "readingSummary": "Describes the client launching the server as a subprocess and communicating over standard input and output.",
+    "sourceTitle": "Pydantic AI · 2.80.0 release",
+    "sourceUrl": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.80.0",
+    "readingTitle": "Pydantic AI · Tool concurrency implementation",
+    "readingUrl": "https://github.com/pydantic/pydantic-ai/pull/7007",
+    "readingSummary": "Explains that a numeric configuration gives each run a fresh limiter, with an explicit shared limiter as a separate choice.",
     "sources": [
       {
-        "title": "OpenAI Agents SDK v1.0.0-alpha.5 (December 7 UTC)",
-        "url": "https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.5",
-        "note": "Documents optional broader inheritance for sandbox commands and hooks, a limited default, and separate stdio server settings."
+        "title": "Pydantic AI 2.80.0 (December 8)",
+        "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.80.0",
+        "note": "Introduces max_tool_concurrency on Agent."
       },
       {
-        "title": "MCP 2025-11-25 transport specification",
-        "url": "https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio",
-        "note": "Defines the subprocess boundary for stdio servers. Their variable inheritance depends on how the client launches them."
+        "title": "Pydantic AI implementation and replay tests",
+        "url": "https://github.com/pydantic/pydantic-ai/pull/7007",
+        "note": "Documents the per-run scope and tests that concurrent runs can collectively exceed an individual run’s cap."
+      },
+      {
+        "title": "Vercel AI SDK 7.1 (December 3)",
+        "url": "https://vercel.com/blog/ai-sdk-7-1#tool-call-concurrency",
+        "note": "Announces an option to bound simultaneous SDK tool executions."
+      },
+      {
+        "title": "AI SDK tool calling documentation",
+        "url": "https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling#tool-call-execution-concurrency",
+        "note": "Describes the scope for locally executed tools and the distinction from model generation or other execution paths."
       }
     ],
-    "reviewSummary": "Reviewed the December 7 prerelease against the stdio subprocess model. The new option makes it worth testing inherited variables at the executor, in hooks, and on session restore. The exact filtering rules are version-specific and environment tests cover only one way a process receives configuration.",
-    "reviewed": "2026-12-09",
-    "updated": "2026-12-09"
+    "reviewSummary": "Reviewed the December 8 Pydantic AI release, its implementation tests, and the AI SDK 7.1 release and docs. The releases make a local execution cap easier to configure. Dependency-wide limits, queue policy, and an appropriate cap still depend on the application’s tool paths and workload.",
+    "reviewed": "2026-12-10",
+    "updated": "2026-12-10"
   },
-  "featuredSystemId": "parcel-locker-network",
+  "featuredSystemId": "database-point-in-time-restore",
   "trendHistory": [
+    {
+      "title": "Verify which environment variables agent commands inherit",
+      "intro": "The December 7 OpenAI Agents SDK Python prerelease adds a broad environment inheritance option for sandbox commands and command hooks. It retains the limited default and documents separate environment settings for stdio MCP servers. Treat each execution path’s environment as part of the deployment configuration.",
+      "points": [
+        {
+          "title": "Start with the limited inheritance mode",
+          "text": "Inventory what each command or tool process needs. Give an executor only the configuration and credentials required for its work, and prefer narrowly scoped credentials for the supported operation. Check that an integration works with the limited environment before evaluating broader inheritance."
+        },
+        {
+          "title": "Exercise the process that runs the command",
+          "text": "Use dummy variables on a test executor. Put a required sentinel in the intended child environment and an unrelated sentinel in the executor. Check only presence or absence, with dummy values. Run the test in a fresh session, after restoring that session, and for a command hook if you use one."
+        },
+        {
+          "title": "Test tool subprocesses separately",
+          "text": "Stdio MCP servers run as child processes and the prerelease describes separate environment configuration for them. Test the configured server alongside sandbox commands. Keep a short list of expected variable names per path so a change in executor, hook, or server defaults is visible in review."
+        }
+      ],
+      "sourceTitle": "OpenAI Agents SDK · v1.0.0-alpha.5",
+      "sourceUrl": "https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.5",
+      "readingTitle": "Model Context Protocol · stdio transport",
+      "readingUrl": "https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio",
+      "readingSummary": "Describes the client launching the server as a subprocess and communicating over standard input and output.",
+      "sources": [
+        {
+          "title": "OpenAI Agents SDK v1.0.0-alpha.5 (December 7 UTC)",
+          "url": "https://github.com/openai/openai-agents-python/releases/tag/v1.0.0-alpha.5",
+          "note": "Documents optional broader inheritance for sandbox commands and hooks, a limited default, and separate stdio server settings."
+        },
+        {
+          "title": "MCP 2025-11-25 transport specification",
+          "url": "https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio",
+          "note": "Defines the subprocess boundary for stdio servers. Their variable inheritance depends on how the client launches them."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 7 prerelease against the stdio subprocess model. The new option makes it worth testing inherited variables at the executor, in hooks, and on session restore. The exact filtering rules are version-specific and environment tests cover only one way a process receives configuration.",
+      "reviewed": "2026-12-09",
+      "updated": "2026-12-09"
+    },
     {
       "title": "Test which middleware runs in each subagent",
       "intro": "Deep Agents 0.7.46, released December 7, fixed cases where a valid middleware exclusion stopped a parent agent and its subagent from building. Middleware is code that runs around model or tool calls. In a delegated workflow, verify which hooks each agent actually receives after its provider, model, and role defaults are resolved.",

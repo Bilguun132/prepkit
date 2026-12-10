@@ -5573,14 +5573,13 @@
     {
       "id": "binary-search-on-answer",
       "title": "Binary search on the answer",
-      "subtitle": "Turn an optimization problem into a monotone feasibility check.",
-      "summary": "Instead of looking for an element in a sorted array, search a range of possible answers. Define feasible(x) so it changes from false to true at one boundary. To find the minimum feasible answer, test the midpoint and discard half the candidate range. The main work is proving monotonicity and building a correct feasibility check.",
+      "subtitle": "Find the smallest speed, capacity, or day that passes a check.",
+      "summary": "Try a possible answer and ask whether it works. If every larger candidate also works, binary search can find the first success.",
       "principles": [
-        "State the decision question first: can this speed, capacity, or day satisfy the constraints?",
-        "Prove that a feasible candidate stays feasible as the candidate increases; otherwise this first-true search does not apply.",
-        "Choose a lower bound and a guaranteed feasible upper bound, handling impossible inputs before searching.",
-        "Use while lo < hi: mid = (lo + hi) // 2; if feasible(mid), set hi = mid; otherwise set lo = mid + 1. Return lo.",
-        "If a feasibility scan costs O(n), searching a candidate range of width R costs O(n log R), usually with O(1) extra scan space."
+        "Define a yes-or-no feasibility check for one candidate.",
+        "Show that success at one candidate implies success at every larger candidate.",
+        "Start with inclusive bounds that contain the first success and a feasible upper bound. Handle impossible inputs before the search.",
+        "On success keep the midpoint as the upper bound. On failure move the lower bound to midpoint plus one."
       ],
       "conceptFrames": {
         "items": [
@@ -5605,36 +5604,36 @@
               6,
               7
             ],
-            "caption": "Suppose candidates 1–4 fail and 5–8 succeed. We seek the first success without scanning them all.",
-            "state": "feasible = F F F F T T T T · lo=1, hi=8"
+            "state": "Bounds [1,8] · Need 17 boxes in four trips",
+            "caption": "Each tile is a capacity. The upper bound 8 works because four trips can carry up to 32 boxes."
           },
           {
             "active": [
               3
             ],
-            "caption": "Test midpoint 4. Failure proves every candidate at most 4 is too small.",
-            "state": "mid=4 · false → lo=5"
+            "state": "Try 4 · 4 × 4 = 16 · Keep [5,8]",
+            "caption": "Capacity 4 fails. Any capacity at most 4 can carry at most 16 in four trips."
           },
           {
             "active": [
               5
             ],
-            "caption": "Test 6. Success keeps 6 as a possible answer but discards larger candidates.",
-            "state": "lo=5, hi=8 · mid=6 · true → hi=6"
+            "state": "Try 6 · 4 × 6 = 24 · Keep [5,6]",
+            "caption": "Capacity 6 works. Keep it while checking for a smaller success."
           },
           {
             "active": [
               4
             ],
-            "caption": "Test 5, which also succeeds; preserve the smallest feasible boundary.",
-            "state": "lo=5, hi=6 · mid=5 · true → hi=5"
+            "state": "Try 5 · 4 × 5 = 20 · Keep [5,5]",
+            "caption": "Capacity 5 works, and every lower value was ruled out."
           },
           {
             "active": [
               4
             ],
-            "caption": "The bounds meet at 5. No lower candidate can be feasible.",
-            "state": "lo=hi=5 · answer=5"
+            "state": "Result 5",
+            "caption": "One actual schedule carries 5, 5, 5, and 2 boxes across the four trips."
           }
         ]
       },
@@ -5645,7 +5644,7 @@
           "url": "https://leetcode.com/problems/koko-eating-bananas/",
           "difficulty": "Medium",
           "prompt": "Find the smallest integer eating speed that finishes all piles within h hours.",
-          "why": "At speed k, required hours are sum((pile+k−1)//k). More speed cannot increase hours. Search from 1 to max(piles); the upper bound works because the problem guarantees at least one hour per pile.",
+          "why": "At speed k, a pile of p bananas takes ceil(p / k) hours. Faster speeds cannot increase the total hours.",
           "visual": {
             "items": [
               3,
@@ -5661,8 +5660,8 @@
                   2,
                   3
                 ],
-                "caption": "For h=8, test speed 6: the four piles require 1,1,2,2 hours.",
-                "state": "hours=6 ≤ 8 · search [1,6]"
+                "state": "Bounds [1,11] · Hours available 8",
+                "caption": "Each tile is a pile. At speed 11 each fits in one hour."
               },
               {
                 "active": [
@@ -5671,8 +5670,8 @@
                   2,
                   3
                 ],
-                "caption": "Test speed 3: the hours are 1,2,3,4, so speed 3 is too slow.",
-                "state": "hours=10 > 8 · search [4,6]"
+                "state": "Speed 6 · 1 + 1 + 2 + 2 = 6 · Keep [1,6]",
+                "caption": "The 7 and 11 piles each need two hours. Six hours fits the limit."
               },
               {
                 "active": [
@@ -5681,8 +5680,8 @@
                   2,
                   3
                 ],
-                "caption": "Speed 5 needs 1+2+2+3=8 hours, so keep [4,5].",
-                "state": "feasible(5)=true"
+                "state": "Speed 3 · 1 + 2 + 3 + 4 = 10 · Keep [4,6]",
+                "caption": "Ten hours is too many. Rule out speeds 1 through 3."
               },
               {
                 "active": [
@@ -5691,10 +5690,34 @@
                   2,
                   3
                 ],
-                "caption": "Speed 4 also needs 1+2+2+3=8 hours. Bounds meet at 4.",
-                "state": "minimum speed=4"
+                "state": "Speed 5 · 1 + 2 + 2 + 3 = 8 · Keep [4,5]",
+                "caption": "Eight hours is allowed. Keep speed 5 as a candidate."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2,
+                  3
+                ],
+                "state": "Speed 4 · 1 + 2 + 2 + 3 = 8 · Result 4",
+                "caption": "Speed 4 fits in the same eight hours. The bounds meet at 4."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "piles = [3,6,7,11], h = 8. Work on only one pile per hour.",
+            "output": "4 bananas per hour.",
+            "steps": [
+              "Check speeds from 1 through 11. At speed 11, all four piles take one hour each, so the upper bound passes.",
+              "Try speed 6. The piles take 1, 1, 2, and 2 hours. The total 6 passes, so keep [1,6].",
+              "Try speed 3. The piles take 1, 2, 3, and 4 hours. The total 10 fails, so keep [4,6].",
+              "Try 5, then 4. For each one the hours are 1, 2, 2, and 3, totaling 8. The bounds narrow first to [4,5], then to [4,4].",
+              "Quick check. If only four hours were available, what speed would you need? Speed 11, since every pile has to fit in one hour."
+            ],
+            "whyItWorks": "A partial final hour for a pile still uses a whole hour because the leftover time cannot be moved to another pile. Adding the per-pile rounded-up hours gives the exact test. A higher speed leaves every pile’s hour count unchanged or lowers it.",
+            "cost": "Let n be the number of piles and R the number of candidate speeds. Finding the largest pile and making logarithmically many full checks takes O(n(1 + log R)) time and O(1) extra space.",
+            "pitfall": "Round up separately for each pile. In integer arithmetic, (p + k − 1) // k gives that ceiling. Totaling all bananas before rounding would let time carry from one pile to the next."
           }
         },
         {
@@ -5703,7 +5726,7 @@
           "url": "https://leetcode.com/problems/capacity-to-ship-packages-within-d-days/",
           "difficulty": "Medium",
           "prompt": "Find the minimum ship capacity that sends packages in their given order within the allowed days.",
-          "why": "Greedily pack each day until the next package would exceed capacity, then start a new day. This minimizes days for that capacity. More capacity cannot require more days. Search from max(weights) to sum(weights); never sort the packages.",
+          "why": "For one capacity, greedily load the longest prefix of remaining packages for each day. The resulting day count tells you whether that capacity works.",
           "visual": {
             "items": [
               3,
@@ -5723,8 +5746,8 @@
                   4,
                   5
                 ],
-                "caption": "Allow 3 days. Capacity 4 produces loads [3],[2,2],[4],[1],[4].",
-                "state": "5 days → infeasible"
+                "state": "Bounds [4,16] · At most three days",
+                "caption": "The lower bound is the largest package. The upper bound is the sum."
               },
               {
                 "active": [
@@ -5735,8 +5758,8 @@
                   4,
                   5
                 ],
-                "caption": "Capacity 6 produces loads [3,2],[2,4],[1,4].",
-                "state": "3 days → feasible"
+                "state": "Capacity 10 · [3,2,2] [4,1,4] · Keep [4,10]",
+                "caption": "These two consecutive loads meet the deadline."
               },
               {
                 "active": [
@@ -5747,8 +5770,8 @@
                   4,
                   5
                 ],
-                "caption": "Capacity 5 produces loads [3,2],[2],[4,1],[4].",
-                "state": "4 days → infeasible"
+                "state": "Capacity 7 · [3,2,2] [4,1] [4] · Keep [4,7]",
+                "caption": "The first day is exactly full, and everything ships by day three."
               },
               {
                 "active": [
@@ -5759,10 +5782,37 @@
                   4,
                   5
                 ],
-                "caption": "Feasibility switches between capacities 5 and 6, so 6 is the minimum.",
-                "state": "answer=6 · original order preserved"
+                "state": "Capacity 5 · [3,2] [2] [4,1] [4] · Keep [6,7]",
+                "caption": "The next package would exceed capacity at each split. Four days is too many."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  4,
+                  5
+                ],
+                "state": "Capacity 6 · [3,2] [2,4] [1,4] · Result 6",
+                "caption": "Three days is allowed. The bounds meet at 6."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "weights = [3,2,2,4,1,4], days = 3. Ship in the listed order.",
+            "output": "6 units of capacity.",
+            "steps": [
+              "Use bounds [4,16]. A capacity below the heaviest package cannot work. The sum 16 can carry everything in one day.",
+              "Try 10. The day loads are [3,2,2] and [4,1,4]. This fits within three days, so keep [4,10].",
+              "Try 7. The loads are [3,2,2], [4,1], and [4]. Keep [4,7].",
+              "Try 5. The loads are [3,2], [2], [4,1], and [4]. It takes four days, so keep [6,7].",
+              "Try 6. The loads are [3,2], [2,4], and [1,4]. It fits exactly three days and leaves [6,6].",
+              "Quick check. If the packages must ship in one day, what capacity is needed? The sum, 16."
+            ],
+            "whyItWorks": "For a fixed capacity, taking every consecutive package that fits gets as far as possible on the first day. After each following day, greedy is at least as far along as any other valid loading plan. Increasing capacity also preserves any existing valid plan.",
+            "cost": "For n packages and R candidate capacities, compute the bounds with one scan and use one scan per midpoint. Time is O(n(1 + log R)) and extra space is O(1).",
+            "pitfall": "Keep the original order. Start a new day only when adding the next package would exceed capacity. Exactly full loads are allowed."
           }
         },
         {
@@ -5771,7 +5821,7 @@
           "url": "https://leetcode.com/problems/minimum-number-of-days-to-make-m-bouquets/",
           "difficulty": "Medium",
           "prompt": "Find the earliest day to make m bouquets of k adjacent, non-overlapping bloomed flowers.",
-          "why": "Reject m*k > n. For each candidate day, scan the garden: reset the run on an unbloomed flower, and consume each run of k bloomed flowers as a bouquet. Waiting longer never removes usable flowers. Search between the minimum and maximum bloom days.",
+          "why": "For a candidate day, count consecutive runs of bloomed flowers. A run of length r can supply r // k disjoint bouquets.",
           "visual": {
             "items": [
               7,
@@ -5789,20 +5839,12 @@
                   1,
                   2,
                   3,
+                  4,
                   5,
                   6
                 ],
-                "caption": "Need m=2 bouquets with k=3. At day 7, the unbloomed center flower splits runs of length 4 and 2.",
-                "state": "bouquets=floor(4/3)+floor(2/3)=1"
-              },
-              {
-                "active": [
-                  0,
-                  1,
-                  2
-                ],
-                "caption": "On day 11 the same gap remains. Six bloomed flowers alone do not prove two adjacent bouquets exist.",
-                "state": "feasible(11)=false"
+                "state": "Bounds [7,12] · Need two groups of three",
+                "caption": "Each tile is the day that flower becomes usable. Day 12 is guaranteed to allow two bouquets."
               },
               {
                 "active": [
@@ -5810,12 +5852,23 @@
                   1,
                   2,
                   3,
-                  4,
                   5,
                   6
                 ],
-                "caption": "At day 12 all seven flowers bloom. One run can supply two disjoint groups of three.",
-                "state": "bouquets=floor(7/3)=2"
+                "state": "Day 9 · Runs 4 and 2 · One bouquet · Keep [10,12]",
+                "caption": "Six flowers have bloomed, but the gap keeps them from forming two adjacent groups."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  5,
+                  6
+                ],
+                "state": "Day 11 · Runs 4 and 2 · One bouquet · Keep [12,12]",
+                "caption": "The center flower has still not bloomed. The count stays at one."
               },
               {
                 "active": [
@@ -5826,13 +5879,58 @@
                   4,
                   5
                 ],
-                "caption": "Use indices [0,1,2] and [3,4,5]; the earliest feasible day is 12.",
-                "state": "answer=12"
+                "state": "Day 12 · Groups [0,1,2] and [3,4,5] · Result 12",
+                "caption": "Every flower is now available. The highlighted flowers make two bouquets, leaving position 6 unused."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "bloomDay = [7,7,7,7,12,7,7], m = 2, k = 3. Each bouquet uses three adjacent flowers.",
+            "output": "Day 12.",
+            "steps": [
+              "You need six flowers and have seven, so the count does not rule it out. Choose bounds [7,12]. By day 12 every flower has bloomed.",
+              "Test day 9. The middle flower is still closed, splitting the garden into runs of length 4 and 2. They give 4 // 3 + 2 // 3 = 1 bouquet, so keep [10,12].",
+              "Test day 11. The same gap still separates the runs. One bouquet is too few, so keep [12,12].",
+              "On day 12 all seven flowers are available. Use indices [0,1,2] and [3,4,5] to make two disjoint bouquets. Return 12.",
+              "Quick check. With three bouquets of size three, can waiting help? Return −1, because nine flowers would be required and the garden has seven."
+            ],
+            "whyItWorks": "An unbloomed flower breaks a run because a bouquet uses adjacent positions. In a usable run, taking complete groups of k reaches the maximum count without reusing flowers. Waiting can only make additional positions usable.",
+            "cost": "For n flowers and R candidate days, scan once for the bounds and once per midpoint. Time is O(n(1 + log R)) and extra space is O(1).",
+            "pitfall": "A total of m × k bloomed flowers can be insufficient if they are separated by gaps. Reset the run at a gap and after forming each bouquet. Check m > n // k up front to detect impossible instances."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "You need to carry 17 boxes in at most four trips. The boxes are interchangeable. Can a cart carry only four boxes per trip? Four trips can move at most 16, so that capacity fails. Every smaller cart fails too. A cart that holds six boxes works, and any larger cart also works. You can search the capacity where the answer changes from no to yes.",
+        "terms": [
+          {
+            "term": "Candidate answer",
+            "definition": "One possible value, such as a cart capacity of five or a deadline of seven days."
+          },
+          {
+            "term": "Feasibility check",
+            "definition": "A yes-or-no test for one candidate. For the cart, check whether four times the capacity is at least 17."
+          },
+          {
+            "term": "Monotone check",
+            "definition": "Here, once a candidate passes, every larger candidate passes. The answers can have at most one change from false to true."
+          },
+          {
+            "term": "Inclusive bounds",
+            "definition": "A lower and upper endpoint, both still in the candidate range. The first feasible value lies at or between them."
+          }
+        ],
+        "steps": [
+          "Choose bounds lo and hi that contain the first feasible candidate. Pick an upper bound you can prove works.",
+          "While lo is smaller than hi, test mid = lo + (hi − lo) // 2. The // operation rounds the quotient down.",
+          "If mid works, set hi to mid. A smaller answer may still work, and mid itself is possible. If mid fails, set lo to mid + 1 because mid and all smaller candidates fail.",
+          "Return the shared value when the bounds meet. A range of R candidates takes O(log R) checks. If each check reads n items, include that scan in the runtime."
+        ],
+        "check": {
+          "question": "Your bounds are [5,8] and testing 6 succeeds. What are the new bounds, and why does 6 stay?",
+          "answer": "Use [5,6]. The first feasible value might be 6, so discard only the candidates above it."
+        }
+      }
     },
     {
       "id": "monotonic-deque",
@@ -7287,5 +7385,5 @@
       }
     }
   ],
-  "featuredTopicId": "dijkstra-shortest-paths"
+  "featuredTopicId": "binary-search-on-answer"
 }
