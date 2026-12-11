@@ -5935,14 +5935,13 @@
     {
       "id": "monotonic-deque",
       "title": "Monotonic deque",
-      "subtitle": "Keep only useful candidates and remove them from either end.",
-      "summary": "A monotonic deque stores candidate indices in an order that makes the best candidate available at the front. Remove expired candidates from the front and dominated candidates from the back. Unlike a monotonic stack, it supports both candidate expiry and dominance removal, making moving-window extrema and certain prefix-sum problems linear.",
+      "subtitle": "Find a moving window’s best candidate without rescanning it.",
+      "summary": "A deque offers fast access at both ends. Keep candidate indices in value order so the front gives the answer, and remove candidates as they expire or are replaced.",
       "principles": [
-        "Store indices so you can test whether a candidate has left the valid range.",
-        "For a window maximum, maintain decreasing values: a later value at least as large dominates an earlier smaller value because it also expires later.",
-        "For a window minimum, reverse the value ordering. Two deques can track a window’s maximum and minimum together.",
-        "Each index is appended once and removed at most once, giving O(n) total deque operations. Python collections.deque supports popleft() without shifting an entire list.",
-        "Choose front-removal rules from the problem: expiry for fixed windows, completed answers for shortest prefix-sum differences. Prove why every removed candidate is no longer needed."
+        "Store indices in arrival order so the oldest surviving candidate is at the front.",
+        "For a maximum, remove back values that are smaller than or equal to the incoming value. The newer index remains valid for at least as long.",
+        "Remove indices from the front when they leave the current window. The front then holds the largest remaining value.",
+        "Each index enters once and can leave only once. Several removals on one step still give a linear scan overall."
       ],
       "conceptFrames": {
         "items": [
@@ -5955,34 +5954,41 @@
         "frames": [
           {
             "active": [
+              0
+            ],
+            "state": "Deque [0] · Values [4]",
+            "caption": "Add index 0. There are fewer than three items, so wait for a full window."
+          },
+          {
+            "active": [
               0,
               1
             ],
-            "caption": "With window size 3, indices 0 and 1 remain candidates in decreasing value order.",
-            "state": "deque indices=[0,1] · values=[4,2]"
+            "state": "Deque [0,1] · Values [4,2]",
+            "caption": "The 2 may become the maximum after the older 4 leaves."
           },
           {
             "active": [
               0,
               2
             ],
-            "caption": "Value 3 dominates the older 2: pop index 1 from the back, then append index 2.",
-            "state": "deque=[0,2] · first window maximum=4"
+            "state": "Pop back 1 · Deque [0,2] · Maximum 4",
+            "caption": "The newer 3 replaces the older 2. The first full window has 4 at the front."
           },
           {
             "active": [
               2,
               3
             ],
-            "caption": "When the window moves to indices 1–3, index 0 expires from the front.",
-            "state": "deque=[2,3] · maximum=3"
+            "state": "Pop front 0 · Deque [2,3] · Maximum 3",
+            "caption": "The window moves to indices 1 through 3. The 4 has expired, and the incoming 1 waits behind the 3."
           },
           {
             "active": [
               4
             ],
-            "caption": "Value 5 dominates both remaining candidates, so remove them from the back.",
-            "state": "deque=[4] · maximum=5"
+            "state": "Pop back 3 and 2 · Deque [4] · Maximum 5",
+            "caption": "The new 5 replaces both remaining values."
           },
           {
             "active": [
@@ -5990,8 +5996,8 @@
               2,
               4
             ],
-            "caption": "The three windows have maxima 4, 3, and 5; candidates never need to be rescanned.",
-            "state": "result=[4,3,5] · O(n) time, O(k) space"
+            "state": "Result [4,3,5]",
+            "caption": "The highlighted positions gave the maxima of the three windows in order."
           }
         ]
       },
@@ -6002,53 +6008,78 @@
           "url": "https://leetcode.com/problems/sliding-window-maximum/",
           "difficulty": "Hard",
           "prompt": "Return the maximum value in every contiguous window of size k.",
-          "why": "Before reading the answer, expire indices smaller than the window start. Pop smaller or equal values from the back, append the new index, and read nums[deque[0]] once the first complete window exists.",
+          "why": "Remove expired indices from the front and values dominated by the incoming element from the back. The front of the finished deque gives the window maximum.",
           "visual": {
             "items": [
+              2,
+              5,
+              5,
               1,
               3,
-              -1,
-              -3,
-              5,
-              3,
-              6,
-              7
+              2
             ],
             "frames": [
               {
                 "active": [
-                  1,
-                  2
+                  0
                 ],
-                "caption": "At right=2, value 3 has already dominated 1. The deque holds indices [1,2].",
-                "state": "window [1,3,-1] → maximum=3"
+                "state": "Right 0 · Deque [0]",
+                "caption": "Add the first candidate. The window is still forming."
               },
               {
                 "active": [
-                  1,
+                  1
+                ],
+                "state": "Right 1 · Remove 0 · Deque [1]",
+                "caption": "The 5 is larger than 2 and will expire later."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "Right 2 · Replace 1 · Deque [2] · Maximum 5",
+                "caption": "Keep the newer of two equal 5s. Emit the first result."
+              },
+              {
+                "active": [
                   2,
                   3
                 ],
-                "caption": "Append −3. The front is still within the window and remains its maximum.",
-                "state": "window [3,-1,-3] → maximum=3"
+                "state": "Right 3 · Deque [2,3] · Maximum 5",
+                "caption": "The 1 waits behind the 5."
               },
               {
                 "active": [
+                  2,
                   4
                 ],
-                "caption": "At right=4, index 1 expires. Value 5 removes the remaining smaller candidates.",
-                "state": "window [-1,-3,5] → maximum=5"
+                "state": "Right 4 · Remove 3 · Deque [2,4] · Maximum 5",
+                "caption": "Value 3 replaces value 1. Index 2 still belongs to this window."
               },
               {
                 "active": [
                   4,
-                  6,
-                  7
+                  5
                 ],
-                "caption": "Continue expiry and dominance removal for each new window.",
-                "state": "output=[3,3,5,5,6,7]"
+                "state": "Right 5 · Expire 2 · Deque [4,5] · Result [5,5,5,3]",
+                "caption": "Index 2 is now outside the window. Its replacement at the front is index 4 with value 3."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "nums = [2,5,5,1,3,2], k = 3. Move the three-position window one position at a time.",
+            "output": "[5,5,5,3].",
+            "steps": [
+              "Append index 0 with value 2. Index 1 has value 5, so it removes the 2 from the back.",
+              "Index 2 also has value 5, so it replaces the older 5. The first complete window has maximum 5.",
+              "Index 3 has value 1 and waits behind index 2. The second maximum is still 5.",
+              "Index 4 has value 3. It removes index 3 from the back. The third maximum is still 5.",
+              "At index 5, the window starts at 3 and index 2 expires. Append index 5 behind index 4. The last maximum is 3.",
+              "Quick check. What does a window of size 1 return? It returns the input array, since each window contains only one value."
+            ],
+            "whyItWorks": "There are two reasons an index can leave. An expired index cannot appear in any future window. A smaller or equal index removed from the back is covered by a newer index whenever the old one would still be in a window.",
+            "cost": "The deque receives each index once and removes it at most once. That is O(n) time and O(k) extra space, excluding the answer.",
+            "pitfall": "Expire indices strictly smaller than the left boundary. The index equal to the boundary is still in the window."
           }
         },
         {
@@ -6057,7 +6088,7 @@
           "url": "https://leetcode.com/problems/longest-continuous-subarray-with-absolute-diff-less-than-or-equal-to-limit/",
           "difficulty": "Medium",
           "prompt": "Find the longest contiguous subarray whose largest and smallest values differ by at most limit.",
-          "why": "Use a decreasing deque for maxima and an increasing deque for minima. While max−min exceeds the limit, move the left boundary and expire candidates. Record the largest valid window length; each index enters and leaves each deque at most once.",
+          "why": "The widest difference is max minus min. Track both extremes with a pair of deques and move the left boundary until the window is valid.",
           "visual": {
             "items": [
               8,
@@ -6070,34 +6101,64 @@
                 "active": [
                   0
                 ],
-                "caption": "With limit=4, begin with a singleton, which always satisfies the difference constraint.",
-                "state": "left=0 · max=min=8 · best=1"
+                "state": "Left 0 · Max deque [0] · Min deque [0] · Best 1",
+                "caption": "Both extrema come from the only element."
               },
               {
                 "active": [
                   0,
                   1
                 ],
-                "caption": "Adding 2 makes max−min=6. Move left past 8 and expire index 0.",
-                "state": "valid window=[2]"
+                "state": "Max deque [0,1] · Min deque [1] · Difference 6",
+                "caption": "Adding 2 removes 8 as a minimum candidate. The window fails the limit."
+              },
+              {
+                "active": [
+                  1
+                ],
+                "state": "Left 1 · Max deque [1] · Min deque [1]",
+                "caption": "Expire 8 from the maximum deque."
               },
               {
                 "active": [
                   1,
                   2
                 ],
-                "caption": "Add 4: the new window has minimum 2 and maximum 4.",
-                "state": "difference=2 ≤ 4 · best=2"
+                "state": "Left 1 · Max deque [2] · Min deque [1,2] · Best 2",
+                "caption": "Adding 4 makes [2,4] valid with difference 2."
+              },
+              {
+                "active": [
+                  1,
+                  2,
+                  3
+                ],
+                "state": "Max deque [3] · Min deque [1,2,3] · Difference 5",
+                "caption": "Adding 7 makes [2,4,7] fail."
               },
               {
                 "active": [
                   2,
                   3
                 ],
-                "caption": "Adding 7 makes [2,4,7] invalid. Remove 2; [4,7] is valid.",
-                "state": "difference=3 · answer=2"
+                "state": "Left 2 · Max deque [3] · Min deque [2,3] · Result 2",
+                "caption": "Expire index 1. The new window is [4,7]."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "nums = [8,2,4,7], limit = 4.",
+            "output": "2. Both [2,4] and [4,7] have length 2.",
+            "steps": [
+              "At index 0, put 8 in both deques. A single value has a difference of 0 and gives best length 1.",
+              "Add 2 at index 1. The extremes are 8 and 2, so their difference is 6. Move left to 1 and expire index 0 from the maximum deque. The remaining window [2] is valid.",
+              "Add 4 at index 2. It replaces 2 in the maximum deque, while 2 stays at the front of the minimum deque. The difference is 4 − 2 = 2, so record length 2.",
+              "Add 7 at index 3. The maximum is 7 and the minimum is still 2. The difference 5 fails. Advance left to 2, expire index 1 from the minimum deque, and keep [4,7]. The best length stays 2.",
+              "Quick check. If the limit were 5, what is the best length? It is 3 from [2,4,7]. The full array still has a difference of 6."
+            ],
+            "whyItWorks": "Any pair differs by at most max minus min, and the two extremes attain that difference. Extending a failed window to the right cannot lower its spread, so its left boundary can be discarded. Shrinking until valid finds the longest valid window ending at the current right index.",
+            "cost": "Each index enters and leaves each deque at most once, and the left boundary advances at most n times. Use O(n) time and O(n) worst-case space.",
+            "pitfall": "Shrink in a loop until the window is valid. Update both deques to reflect the new left boundary before reading their fronts."
           }
         },
         {
@@ -6106,50 +6167,113 @@
           "url": "https://leetcode.com/problems/shortest-subarray-with-sum-at-least-k/",
           "difficulty": "Hard",
           "prompt": "Find the shortest nonempty subarray with sum at least k, allowing negative values; return −1 if none exists.",
-          "why": "Build prefix sums P and maintain indices with strictly increasing prefix values. For current j, pop front indices while P[j]−P[front]≥k, updating length j−front. Pop back indices while P[j]≤P[back]: the newer prefix is at least as good for every future endpoint and yields a shorter interval.",
+          "why": "Keep possible start positions in increasing order of their prefix sums. Successful starts can leave from the front, and newer starts with better prefix sums remove older ones from the back.",
           "visual": {
             "items": [
               0,
               2,
               1,
-              3
+              3,
+              6
             ],
             "frames": [
               {
                 "active": [
                   0
                 ],
-                "caption": "For nums=[2,−1,2] and k=3, the displayed values are prefix sums P=[0,2,1,3], not the original array.",
-                "state": "deque=[0] · no answer yet"
+                "state": "Prefix index 0 · Deque [0]",
+                "caption": "The tiles show prefix sums. Start with the empty prefix."
               },
               {
                 "active": [
                   0,
                   1
                 ],
-                "caption": "Prefix index 1 has value 2; retain it after the initial zero.",
-                "state": "deque=[0,1] · values=[0,2]"
+                "state": "Prefix index 1 · Deque [0,1]",
+                "caption": "Difference 2 is too small. This new prefix can still be a start."
               },
               {
                 "active": [
                   0,
                   2
                 ],
-                "caption": "Prefix value 1 at index 2 dominates value 2 at index 1. It is smaller and later.",
-                "state": "pop back 1 · deque=[0,2]"
+                "state": "Prefix index 2 · Pop back 1 · Deque [0,2]",
+                "caption": "Prefix 1 at index 2 is smaller and later than prefix 2 at index 1."
               },
               {
                 "active": [
                   0,
+                  2,
                   3
                 ],
-                "caption": "At prefix index 3, P[3]−P[0]=3. Record length 3 and remove front 0; the next difference is only 2.",
-                "state": "answer=3 · deque after append=[2,3]"
+                "state": "Prefix index 3 · Pop front 0 · Best 3 · Deque [2,3]",
+                "caption": "Difference 3 qualifies from index 0. From index 2 it is only 2."
+              },
+              {
+                "active": [
+                  2,
+                  4
+                ],
+                "state": "Prefix index 4 · Pop front 2 · Best 2",
+                "caption": "The interval starting at 2 ends at 4 and sums to 6 − 1 = 5."
+              },
+              {
+                "active": [
+                  3,
+                  4
+                ],
+                "state": "Pop front 3 · Deque [4] · Result 1",
+                "caption": "The next start yields 6 − 3 = 3 across one value."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "nums = [2,-1,2,3], k = 3. Prefix sums P = [0,2,1,3,6]. P[j] sums the first j values.",
+            "output": "1, using the last value [3].",
+            "steps": [
+              "A subarray from index i up to but excluding j has sum P[j] − P[i] and length j − i. Start by keeping prefix 0, then append prefix index 1 with value 2.",
+              "At prefix index 2 the sum is 1. No interval ending here is large enough. Remove index 1 from the back since the new prefix is smaller and later. Append index 2.",
+              "At j = 3, P[3] − P[0] = 3. Record length 3 and pop front 0. The next front gives only 3 − 1 = 2, so append index 3.",
+              "At j = 4, P[4] − P[2] = 5. Record length 2 and pop 2. Then P[4] − P[3] = 3, so record length 1 and pop 3. Append 4 and return the best length.",
+              "Quick check. If k were 5, what would change? The last value alone would fail. The interval [2,3] sums to 5 and gives the best length, 2."
+            ],
+            "whyItWorks": "For a fixed start, any later end gives a longer interval, so a start can leave after its first success is recorded. A newer start with a smaller or equal prefix sum gives at least as large a sum and a shorter length for every future end. Both removals preserve every possibility of a better answer.",
+            "cost": "Building n + 1 prefix sums and processing each with one insertion and at most one removal uses O(n) time and O(n) space.",
+            "pitfall": "Test for successful starts before appending the current end, and keep checking the front after a success. Negative values can make the sum decrease as an interval grows, so a sum-based sliding window alone does not work here."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Imagine a three-position frame sliding across an array. Inside it you want the largest number. When a new 5 arrives after a 2, any later window that still contains that 2 also contains the 5, so the 2 can stop competing. At the other end, an old 8 eventually moves outside the frame and must leave even if it is large.",
+        "terms": [
+          {
+            "term": "Deque",
+            "definition": "A double-ended queue, pronounced deck. You can add or remove from either end in constant time with Python’s collections.deque."
+          },
+          {
+            "term": "Sliding window",
+            "definition": "A contiguous range of array positions. A size-k window ending at index r starts at r − k + 1."
+          },
+          {
+            "term": "Monotonic",
+            "definition": "Ordered in one direction. In a maximum deque, values decrease from front to back after removing older ties."
+          },
+          {
+            "term": "Expiry and dominance",
+            "definition": "An expired index has left the window. A dominated index can be replaced by a newer index that is at least as good for every future window containing it."
+          }
+        ],
+        "steps": [
+          "Scan from left to right. Before processing index r, drop front indices smaller than r − k + 1.",
+          "Remove back indices whose values are less than or equal to the incoming value. If a future window still contains one of them, it also contains the newer value, which is at least as large.",
+          "Append r. The first index is the maximum candidate. Emit its value after the first full window forms.",
+          "For n values, each index is inserted once and removed at most once, so time is O(n). At most k indices survive a size-k window, so extra space is O(k) before the output."
+        ],
+        "check": {
+          "question": "When a new 5 arrives and an older 5 is at the back of your maximum deque, which index can you remove?",
+          "answer": "Remove the older index. The newer 5 gives the same maximum and stays in future windows longer."
+        }
+      }
     },
     {
       "id": "kmp-prefix-function",
@@ -7385,5 +7509,5 @@
       }
     }
   ],
-  "featuredTopicId": "binary-search-on-answer"
+  "featuredTopicId": "monotonic-deque"
 }

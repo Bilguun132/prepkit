@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-10T08:06:27+08:00",
+  "lastUpdated": "2026-12-11T08:06:24+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -6102,6 +6102,181 @@
         ],
         "verify": "Create known transactions on both sides of a target and recover in the secondary region. Confirm the expected data, reject a target beyond a WAL gap, and measure the full time to verification."
       }
+    },
+    "event-schema-registry": {
+      "intro": "Keep immutable writer schemas in a registry. Each message identifies the schema that encoded it, and each subject defines how the schemas for that event type can evolve.",
+      "sections": [
+        {
+          "title": "Scope and contracts",
+          "body": "Support Avro schemas for Kafka streams in one organization. A subject is a named event contract with ordered versions and a compatibility policy. A schema ID identifies an immutable schema within the registry. A subject version references that ID. A deployment can check a draft before registering it, and consumers can fetch a writer schema by ID. Require new reader schemas to read every registered writer version in a subject. Teams with older readers also need a rollout plan for producers. Cross-registry replication and compatibility across file formats are outside this design."
+        },
+        {
+          "title": "Register a schema atomically",
+          "body": "Parse the draft with an Avro library. Normalize inconsequential JSON formatting for identity checks while preserving field order, aliases, defaults, and logical types. Use a content digest as a lookup key and confirm identity with the normalized definition. A registration transaction locks the subject, checks the draft as a reader against the registered writer schemas, and appends the next subject version only if it passes. Return the existing binding for an identical registered draft. Use database uniqueness constraints for immutable IDs and subject-version rows. Treat a separate preflight check as feedback, since another version can be registered between the check and the write."
+        },
+        {
+          "title": "Produce and read an event",
+          "body": "At deploy time, get the registered schema ID for the producer’s exact definition. Encode the event using that schema. In the chosen Confluent-compatible Avro wire format, prefix the payload with a version byte and schema ID. A reader extracts the ID, gets that writer schema from its local cache or the registry, and passes it with the application’s reader schema to Avro. Keep schema definitions and ID bindings for as long as any topic, replay archive, or backup can refer to them. Cache immutable ID lookups for long periods. Keep mutable subject metadata on a shorter freshness policy."
+        },
+        {
+          "title": "Check compatibility beyond the previous release",
+          "body": "Suppose v1 contains an id string. V2 adds currency as a string with a default of USD. The v2 reader can decode a v1 record and supply USD. V3 keeps currency but removes its default. A v3 reader can read a v2 writer because currency is present, but reading v1 would fail. A backward-transitive check rejects v3. Preserve the default or migrate to a separate contract. The check validates format compatibility. If a field’s meaning changes while its type stays the same, an application replay test can still catch an incorrect outcome."
+        },
+        {
+          "title": "Handle outages and concurrent updates",
+          "body": "When the registry is unavailable, clients can use approved immutable schema IDs and definitions already in cache. For an uncached writer ID, pause the affected partition, retry with backoff, and alert on lag. Commit offsets explicitly and keep the partition’s committed offset at or before the unresolved record. Retain that record and the rest of its batch, or seek back to it before resuming. A deployment that requires a new ID waits for registration. Keep subject locks short. If compatibility checks become expensive, validate against a read snapshot and then compare the subject head and policy revision in the commit, retrying the validation when either has advanced."
+        },
+        {
+          "title": "Rehearse replay and rollout",
+          "body": "Replay known records from v1 and v2 through the proposed reader. Assert that the v1 record supplies the expected default and that removing the default fails registration. Race two drafts against the same subject head and verify that each committed version was checked against the actual preceding history. Then interrupt registry access for both a warm reader and a cold reader. Measure registry lookup latency, cache hit rate, paused partition lag, and time to resume, and verify that processing resumes at the unresolved event."
+        }
+      ],
+      "board": [
+        {
+          "title": "Register a new subject version",
+          "steps": [
+            {
+              "name": "Producer CI",
+              "detail": "Submits the proposed event definition and its subject."
+            },
+            {
+              "name": "Registry API and compatibility checker",
+              "detail": "Checks the draft reader against every registered writer version.",
+              "stackIds": [
+                "avro"
+              ]
+            },
+            {
+              "name": "Schema store",
+              "detail": "Commits the immutable ID binding and the next subject version.",
+              "stackIds": [
+                "schema-store"
+              ]
+            },
+            {
+              "name": "Producer release",
+              "detail": "Uses the registered writer schema ID to encode events.",
+              "stackIds": [
+                "avro"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Read a retained event",
+          "steps": [
+            {
+              "name": "Kafka partition",
+              "detail": "Returns an event with its original writer schema ID.",
+              "stackIds": [
+                "kafka"
+              ]
+            },
+            {
+              "name": "Consumer cache and registry",
+              "detail": "Resolve the immutable ID to the writer schema.",
+              "stackIds": [
+                "schema-store"
+              ]
+            },
+            {
+              "name": "Avro reader",
+              "detail": "Decodes with the writer schema and projects into the consumer’s reader schema.",
+              "stackIds": [
+                "avro"
+              ]
+            },
+            {
+              "name": "Consumer",
+              "detail": "Processes the result and advances its committed offset.",
+              "stackIds": [
+                "kafka"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover from a lookup outage",
+          "steps": [
+            {
+              "name": "Consumer",
+              "detail": "Uses cached schemas and pauses a partition on an uncached ID."
+            },
+            {
+              "name": "Registry",
+              "detail": "Returns the same immutable writer definition after recovery.",
+              "stackIds": [
+                "schema-store"
+              ]
+            },
+            {
+              "name": "Consumer and Kafka",
+              "detail": "Resume at the unresolved record without skipping it.",
+              "stackIds": [
+                "kafka"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "avro",
+          "name": "Apache Avro and schema ID wire format",
+          "role": "Compact event encoding and writer-to-reader schema resolution.",
+          "reason": "The ID resolves the schema used for the original write. Avro matches record fields by name and can supply a reader default when the writer lacked a field.",
+          "tradeoff": "Correct decoding requires a retained writer schema and the right reader schema. Format checks cannot detect a semantic change such as using cents where consumers expect dollars.",
+          "highlight": true
+        },
+        {
+          "id": "schema-store",
+          "name": "PostgreSQL schema and subject tables",
+          "role": "Authoritative schema IDs, subject versions, and compatibility policies.",
+          "reason": "Use a subject row lock and a transaction to order concurrent registrations. Immutable ID mappings can be cached as copies on the read path.",
+          "tradeoff": "Checking more versions costs more per registration. Keep competing writes serialized at subject scope and avoid holding the lock during unrelated work.",
+          "highlight": true
+        },
+        {
+          "id": "kafka",
+          "name": "Apache Kafka partitions and committed offsets",
+          "role": "Retains event bytes for processing and replay.",
+          "reason": "Readers can resume from their committed position. Delay advancing a partition’s offset while it has an unresolved writer schema.",
+          "tradeoff": "A blocked record can build lag behind it. Registry retention must cover event retention and durable replay archives.",
+          "highlight": false
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Register, validate, and retrieve Avro schemas. Decode older Kafka records under a new reader schema.",
+        "constraints": "Immutable schema IDs, one ordered version history per subject, backward-transitive policy, and reliable replay of retained records.",
+        "outOfScope": "Cross-registry federation, non-Avro formats, and automatically rewriting historical event bytes.",
+        "entities": "Subject, schema ID and definition, subject version, compatibility policy, writer schema, reader schema, partition offset.",
+        "interfaces": [
+          {
+            "call": "POST /compatibility/subjects/{subject}/versions",
+            "purpose": "Report whether a candidate passes the current policy."
+          },
+          {
+            "call": "POST /subjects/{subject}/versions",
+            "purpose": "Revalidate and register a schema, returning its ID and version."
+          },
+          {
+            "call": "GET /schemas/ids/{id}",
+            "purpose": "Fetch the immutable writer schema during decoding."
+          }
+        ],
+        "baseline": "Serialize compatible registrations in the schema store. Producers encode with the registered schema ID. A consumer resolves that ID and decodes older messages against its configured reader schema.",
+        "deepDives": [
+          {
+            "question": "Why check all writer versions if the new reader can decode yesterday’s events?",
+            "response": "Yesterday’s writer might contain a field that older writers lack. Removing the reader default can pass against yesterday’s schema and fail during replay of earlier events. Compare with every registered writer version. That adds registration work and protects long-lived history."
+          },
+          {
+            "question": "What happens to readers during a registry outage?",
+            "response": "Readers can decode with immutable IDs already in cache. On a cache miss, pause the affected partition and keep the committed offset at or before the blocked event. That creates lag, but avoids skipping records or guessing their schema. Resume after the original definition is available."
+          }
+        ],
+        "verify": "Test v1 replay through a v2 reader, verify that v3 fails the transitive check, race two registrations, and recover an uncached consumer from a registry outage."
+      }
     }
   },
   "systems": [
@@ -6700,58 +6875,119 @@
         "Explain what happens if one log segment is missing or a failover creates a new timeline.",
         "Show how an operator verifies the exact recovery point before redirecting traffic."
       ]
+    },
+    {
+      "id": "event-schema-registry",
+      "title": "Design an event schema registry",
+      "topic": "Schema evolution, compatibility across versions, and replay",
+      "tag": "Advanced",
+      "scenario": "Teams publish Avro events to Kafka. Let them register schemas, check compatibility before deploying, and look up the writer’s schema when reading a message. New consumers must be able to replay all retained writer versions, even after teams have released several changes.",
+      "guide": [
+        "Explain the difference between a schema ID in a message and a version within an event type.",
+        "Trace a proposed schema from a compatibility check to a committed registration.",
+        "Walk through reading an old event after deployment, including a cold lookup during an outage.",
+        "Show why checking only the latest published version can miss a replay failure."
+      ]
     }
   ],
   "trend": {
-    "title": "Bound concurrent agent tool calls at two levels",
-    "intro": "Pydantic AI 2.80.0, released December 8, adds a configurable limit for concurrently executing tool calls. Vercel’s AI SDK 7.1 added a similar control on December 3. An agent can issue many lookups in one model turn, and several runs can hit the same downstream service at once. Give each run a limit and protect the shared dependency separately.",
+    "title": "Test skill selection when shortening the agent’s catalog",
+    "intro": "Deep Agents 0.7.48 added public hooks to customize how skill names, descriptions, and locations are written into the prompt. A large catalog adds repeated input even when only one skill is relevant. Shorten repeated text while keeping enough information for the agent to select and load the right skill.",
     "points": [
       {
-        "title": "Set a per-run limit for independent work",
-        "text": "Choose a ceiling for active calls based on measured tool latency and resource use. For example, queue independent report lookups once the run reaches its ceiling. Use explicit workflow steps where one action requires the output of another. Decide how long queued work can wait and what the user sees if the queue fills."
+        "title": "Keep the cues that distinguish nearby skills",
+        "text": "Write compact descriptions that say when to use each skill. If multiple entries share a path convention, state it once and keep paths unambiguous. Load the full instructions only when needed and keep detailed reference material in separate files."
       },
       {
-        "title": "Protect the shared service as well",
-        "text": "An integer limit of four per run can still allow forty active calls over ten runs. Apply a dependency-wide limit at the database, service, or worker pool with the right scope. Control requests per second and total calls separately when the dependency has those limits. Verify who schedules provider-executed or client-side tools before assuming an SDK setting covers them."
+        "title": "Test selection as well as prompt size",
+        "text": "Compare the original and compact listings on the same task set. Include paraphrases, tasks that sit between two similar skills, and tasks that need no skill. Check which instruction file the agent opens and whether the final result meets the task. A shorter listing can save input while making similar skills harder to distinguish."
       },
       {
-        "title": "Test both limits under load",
-        "text": "Use a slow stub tool and run more calls than one run can start. Start several runs at once to check the shared cap. Cancel and fail some calls, then verify that slots are returned, queues stay bounded, and other users can still finish. Track peak in-flight work, queue wait, and errors at both levels."
+        "title": "Use supported hooks and measure actual usage",
+        "text": "Use the published formatting hooks where available. Record input tokens, cache behavior, and task success before and after changing the listing. Keep a small fixture for paths and overlapping descriptions so a runtime upgrade or new catalog entry cannot silently change how skills are presented."
       }
     ],
-    "sourceTitle": "Pydantic AI · 2.80.0 release",
-    "sourceUrl": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.80.0",
-    "readingTitle": "Pydantic AI · Tool concurrency implementation",
-    "readingUrl": "https://github.com/pydantic/pydantic-ai/pull/7007",
-    "readingSummary": "Explains that a numeric configuration gives each run a fresh limiter, with an explicit shared limiter as a separate choice.",
+    "sourceTitle": "Deep Agents · 0.7.48 release",
+    "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.48",
+    "readingTitle": "Agent Skills · Progressive disclosure",
+    "readingUrl": "https://agentskills.io/specification#progressive-disclosure",
+    "readingSummary": "Defines a discovery stage with names and descriptions, followed by loading instructions and resources when needed.",
     "sources": [
       {
-        "title": "Pydantic AI 2.80.0 (December 8)",
-        "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.80.0",
-        "note": "Introduces max_tool_concurrency on Agent."
+        "title": "Deep Agents 0.7.48 release (December 9 UTC)",
+        "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.48",
+        "note": "Introduces public hooks for formatting skill locations and the listing."
       },
       {
-        "title": "Pydantic AI implementation and replay tests",
-        "url": "https://github.com/pydantic/pydantic-ai/pull/7007",
-        "note": "Documents the per-run scope and tests that concurrent runs can collectively exceed an individual run’s cap."
+        "title": "Deep Agents skills listing implementation",
+        "url": "https://github.com/langchain-ai/deepagents/pull/8320",
+        "note": "Gives the two public formatter names and an example of catalog size savings for one application."
       },
       {
-        "title": "Vercel AI SDK 7.1 (December 3)",
-        "url": "https://vercel.com/blog/ai-sdk-7-1#tool-call-concurrency",
-        "note": "Announces an option to bound simultaneous SDK tool executions."
+        "title": "Agent Skills specification · Progressive disclosure",
+        "url": "https://agentskills.io/specification#progressive-disclosure",
+        "note": "Separates skill metadata from the full instructions and referenced files."
       },
       {
-        "title": "AI SDK tool calling documentation",
-        "url": "https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling#tool-call-execution-concurrency",
-        "note": "Describes the scope for locally executed tools and the distinction from model generation or other execution paths."
+        "title": "Deep Agents skills documentation",
+        "url": "https://docs.langchain.com/oss/python/deepagents/skills",
+        "note": "Describes how discovery metadata leads to loading the selected instructions."
       }
     ],
-    "reviewSummary": "Reviewed the December 8 Pydantic AI release, its implementation tests, and the AI SDK 7.1 release and docs. The releases make a local execution cap easier to configure. Dependency-wide limits, queue policy, and an appropriate cap still depend on the application’s tool paths and workload.",
-    "reviewed": "2026-12-10",
-    "updated": "2026-12-10"
+    "reviewSummary": "Reviewed the December 9 formatting hooks, their implementation notes, and the progressive disclosure specification. The new hooks make a compact catalog practical to maintain. The reported token reduction comes from one catalog, and selection accuracy and actual cost still need to be measured for each workload.",
+    "reviewed": "2026-12-11",
+    "updated": "2026-12-11"
   },
-  "featuredSystemId": "database-point-in-time-restore",
+  "featuredSystemId": "event-schema-registry",
   "trendHistory": [
+    {
+      "title": "Bound concurrent agent tool calls at two levels",
+      "intro": "Pydantic AI 2.80.0, released December 8, adds a configurable limit for concurrently executing tool calls. Vercel’s AI SDK 7.1 added a similar control on December 3. An agent can issue many lookups in one model turn, and several runs can hit the same downstream service at once. Give each run a limit and protect the shared dependency separately.",
+      "points": [
+        {
+          "title": "Set a per-run limit for independent work",
+          "text": "Choose a ceiling for active calls based on measured tool latency and resource use. For example, queue independent report lookups once the run reaches its ceiling. Use explicit workflow steps where one action requires the output of another. Decide how long queued work can wait and what the user sees if the queue fills."
+        },
+        {
+          "title": "Protect the shared service as well",
+          "text": "An integer limit of four per run can still allow forty active calls over ten runs. Apply a dependency-wide limit at the database, service, or worker pool with the right scope. Control requests per second and total calls separately when the dependency has those limits. Verify who schedules provider-executed or client-side tools before assuming an SDK setting covers them."
+        },
+        {
+          "title": "Test both limits under load",
+          "text": "Use a slow stub tool and run more calls than one run can start. Start several runs at once to check the shared cap. Cancel and fail some calls, then verify that slots are returned, queues stay bounded, and other users can still finish. Track peak in-flight work, queue wait, and errors at both levels."
+        }
+      ],
+      "sourceTitle": "Pydantic AI · 2.80.0 release",
+      "sourceUrl": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.80.0",
+      "readingTitle": "Pydantic AI · Tool concurrency implementation",
+      "readingUrl": "https://github.com/pydantic/pydantic-ai/pull/7007",
+      "readingSummary": "Explains that a numeric configuration gives each run a fresh limiter, with an explicit shared limiter as a separate choice.",
+      "sources": [
+        {
+          "title": "Pydantic AI 2.80.0 (December 8)",
+          "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.80.0",
+          "note": "Introduces max_tool_concurrency on Agent."
+        },
+        {
+          "title": "Pydantic AI implementation and replay tests",
+          "url": "https://github.com/pydantic/pydantic-ai/pull/7007",
+          "note": "Documents the per-run scope and tests that concurrent runs can collectively exceed an individual run’s cap."
+        },
+        {
+          "title": "Vercel AI SDK 7.1 (December 3)",
+          "url": "https://vercel.com/blog/ai-sdk-7-1#tool-call-concurrency",
+          "note": "Announces an option to bound simultaneous SDK tool executions."
+        },
+        {
+          "title": "AI SDK tool calling documentation",
+          "url": "https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling#tool-call-execution-concurrency",
+          "note": "Describes the scope for locally executed tools and the distinction from model generation or other execution paths."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 8 Pydantic AI release, its implementation tests, and the AI SDK 7.1 release and docs. The releases make a local execution cap easier to configure. Dependency-wide limits, queue policy, and an appropriate cap still depend on the application’s tool paths and workload.",
+      "reviewed": "2026-12-10",
+      "updated": "2026-12-10"
+    },
     {
       "title": "Verify which environment variables agent commands inherit",
       "intro": "The December 7 OpenAI Agents SDK Python prerelease adds a broad environment inheritance option for sandbox commands and command hooks. It retains the limited default and documents separate environment settings for stdio MCP servers. Treat each execution path’s environment as part of the deployment configuration.",
