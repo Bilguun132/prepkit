@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-11T08:06:24+08:00",
+  "lastUpdated": "2026-12-12T21:01:17+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -6277,6 +6277,171 @@
         ],
         "verify": "Test v1 replay through a v2 reader, verify that v3 fails the transitive check, race two registrations, and recover an uncached consumer from a registry outage."
       }
+    },
+    "versioned-vector-map-tiles": {
+      "intro": "Build tiles from a consistent geographic snapshot and serve them through a CDN. Give each release its own tile and style URLs so clients can keep one coherent view while a newer release is published.",
+      "sections": [
+        {
+          "title": "Scope and identify a tile",
+          "body": "Support a public city base map with streets, parks, and building outlines. Users pan and zoom, and editors publish periodic releases. Keep routing and live traffic outside this service. At zoom z, an XYZ tile grid splits the Web Mercator world into 2^z positions in each dimension. The z/x/y key identifies one square. The client requests the tiles intersecting its viewport and renders their encoded vector shapes using a compatible style. Scope the build to the city’s coverage and supported zooms."
+        },
+        {
+          "title": "Build from a stable source revision",
+          "body": "Store geographic features with stable IDs and an indexed, versioned geometry dataset in PostGIS. Build a release from a pinned source snapshot and styling inputs. At each zoom, select the layers and detail appropriate to that scale. Query features with a margin around the tile, simplify with a consistent rule, then convert and clip to tile coordinates with a buffer. Use the unexpanded tile envelope for the coordinate conversion. For an extent of 4096 tile units and a 256-unit buffer, expand the spatial query by 256 / 4096, or 6.25 percent, on each edge. Apply shared preprocessing for boundaries that must meet exactly. Encode the result as a Mapbox Vector Tile. Any worker retry reads the same source revision and uses the same configuration."
+        },
+        {
+          "title": "Publish complete releases and serve from the edge",
+          "body": "Write the tile objects, compatible style and assets, and inventory under a new version. Record which coordinates are intentionally empty and verify coverage, key samples, and asset availability before exposing the version. Advance the current-release pointer in one catalog transaction. Compare it with the expected release so a slower build cannot overwrite a newer activation. A client fetches a short-lived manifest, then uses versioned URLs for every tile and asset in that view. Keep versioned tile responses cacheable for a long time because their bytes stay fixed. While a new view is loading, keep the previous view or switch the viewport as a unit. A lagging manifest can point to an older complete release."
+        },
+        {
+          "title": "Handle edits that touch tile boundaries",
+          "body": "A long road can affect multiple tiles and zoom levels. For an incremental build, compute affected tiles from both the old and the new geometry, using the same buffer and zoom rules as rendering. A deletion must remove geometry from the old locations too. If shared simplification or labels depend on neighboring features, rebuild the affected neighbors or perform a wider rebuild. Start with full rebuilds for the bounded city area. Introduce compatible reuse of unchanged files after measuring build time and storage cost."
+        },
+        {
+          "title": "Roll back and verify",
+          "body": "If a worker fails, the unpublished version remains hidden and the prior release continues serving. If a defect slips through, repoint the manifest to a retained release. Let clients refresh the manifest according to its short lifetime. Retain prior tiles until their supported client lifetime and rollback window end. Test a road crossing a boundary at two zoom levels, a deletion that touches two tiles, and a publication with a missing style asset. During activation and rollback, inspect tile requests from one viewport and verify they use one compatible release. Track tile bytes, edge hit rate, missing objects, and time from edit to publication."
+        }
+      ],
+      "board": [
+        {
+          "title": "Prepare a map release",
+          "steps": [
+            {
+              "name": "Map editor and geometry store",
+              "detail": "Commit feature edits and pin a source snapshot for the build.",
+              "stackIds": [
+                "postgis"
+              ]
+            },
+            {
+              "name": "Tile builder",
+              "detail": "Query buffered boundaries and encode each supported tile.",
+              "stackIds": [
+                "postgis",
+                "mvt"
+              ]
+            },
+            {
+              "name": "Versioned tile origin",
+              "detail": "Store the tiles, style, assets, and inventory for the new version.",
+              "stackIds": [
+                "delivery"
+              ]
+            },
+            {
+              "name": "Release catalog",
+              "detail": "Validate the new build and atomically advance the manifest pointer.",
+              "stackIds": [
+                "postgis"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Render a viewport",
+          "steps": [
+            {
+              "name": "Map client",
+              "detail": "Read the current manifest and keep its release ID for the viewport."
+            },
+            {
+              "name": "CDN and tile origin",
+              "detail": "Serve the requested version and XYZ coordinates.",
+              "stackIds": [
+                "delivery"
+              ]
+            },
+            {
+              "name": "Map client",
+              "detail": "Decode the shapes and draw them with the matching style.",
+              "stackIds": [
+                "mvt"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover from a bad release",
+          "steps": [
+            {
+              "name": "Release catalog",
+              "detail": "Point the manifest back to a complete retained version.",
+              "stackIds": [
+                "postgis"
+              ]
+            },
+            {
+              "name": "Map client",
+              "detail": "Read the updated manifest and switch to one coherent viewport."
+            },
+            {
+              "name": "CDN and tile origin",
+              "detail": "Continue serving the retained version at its existing URLs.",
+              "stackIds": [
+                "delivery"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "postgis",
+          "name": "PostgreSQL and PostGIS",
+          "role": "Authoritative geometry revisions and release pointer.",
+          "reason": "Spatial indexes narrow the feature scan to a tile envelope. PostGIS can query with a margin and encode geometry using the original envelope. A transaction changes the active release only after validation.",
+          "tradeoff": "Precise spatial queries and preprocessing can be expensive. Do the work in the build path and measure it for dense areas.",
+          "highlight": true
+        },
+        {
+          "id": "mvt",
+          "name": "Mapbox Vector Tile format",
+          "role": "Encodes feature layers and shapes in local tile coordinates.",
+          "reason": "The format allows buffered geometry beyond the nominal extent. A client can draw the same tile with its pinned style without the server generating an image per view.",
+          "tradeoff": "Clients need a compatible renderer. Geometry simplification and layer selection affect both visual quality and payload size.",
+          "highlight": true
+        },
+        {
+          "id": "delivery",
+          "name": "Amazon S3 origin and CloudFront",
+          "role": "Stores and caches generated tiles and assets.",
+          "reason": "Put the release ID in the URL path. This gives each version a distinct cache key and lets unchanged bytes stay cacheable for their whole lifetime.",
+          "tradeoff": "Retaining complete old releases costs storage. A cached old manifest remains safe only while all objects it can reference are available.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Publish periodic edits to a city base map and serve viewport tiles as users pan and zoom.",
+        "constraints": "Fast cached reads, finite coverage and zooms, one release per viewport, and support for boundary-crossing features.",
+        "outOfScope": "Navigation, live overlays, personalized layers, and global real-time editing.",
+        "entities": "Feature ID and geometry revision, zoom and tile coordinates, tile bytes, style and assets, release inventory, and active manifest.",
+        "interfaces": [
+          {
+            "call": "GET /map/manifest",
+            "purpose": "Return current release, coverage, style URL, and tile URL template."
+          },
+          {
+            "call": "GET /tiles/{release}/{z}/{x}/{y}.mvt",
+            "purpose": "Retrieve immutable vector tile bytes for a version and coordinate."
+          },
+          {
+            "call": "POST /map-releases",
+            "purpose": "Build and validate a release from a pinned source revision."
+          }
+        ],
+        "baseline": "Build a city tileset with buffered edges from one PostGIS source snapshot. Validate the complete release and publish its manifest. Have clients fetch immutable tiles through the CDN.",
+        "deepDives": [
+          {
+            "question": "How do neighboring tiles draw one road without a gap?",
+            "response": "Query features just beyond the tile boundary and keep a buffer when clipping. Use the actual tile bounds to compute local coordinates and apply consistent simplification before clipping. That duplicates some geometry across neighboring payloads and helps features line up."
+          },
+          {
+            "question": "How do we publish a map update without mixing old and new tiles?",
+            "response": "Stage every artifact behind a new version, validate it, and swap the manifest pointer. Pin that version for a whole viewport. Older manifests can still serve older views while their objects are retained. Rollback points new manifest requests at a prior version."
+          }
+        ],
+        "verify": "Render a boundary-crossing road, update and delete a feature, then simulate an incomplete build and a rollback. Confirm each viewport uses one compatible release."
+      }
     }
   },
   "systems": [
@@ -6888,58 +7053,124 @@
         "Walk through reading an old event after deployment, including a cold lookup during an outage.",
         "Show why checking only the latest published version can miss a replay failure."
       ]
+    },
+    {
+      "id": "versioned-vector-map-tiles",
+      "title": "Design a vector map tile service",
+      "topic": "Spatial tiling, edge caching, and consistent map releases",
+      "tag": "Advanced",
+      "scenario": "Build the base map for a city app. Users pan and zoom across roads, parks, and buildings. Editors publish periodic map updates. Views should load quickly and each view should use one consistent release of the tiles and style, even while an update is rolling out.",
+      "guide": [
+        "Explain how a view at a given zoom becomes several reusable tile requests.",
+        "Trace a geographic edit through the build and publication of a new map release.",
+        "Show how a road that crosses a tile boundary is rendered smoothly on both sides.",
+        "Explain how readers continue during a failed build and what rollback changes."
+      ]
     }
   ],
   "trend": {
-    "title": "Test skill selection when shortening the agent’s catalog",
-    "intro": "Deep Agents 0.7.48 added public hooks to customize how skill names, descriptions, and locations are written into the prompt. A large catalog adds repeated input even when only one skill is relevant. Shorten repeated text while keeping enough information for the agent to select and load the right skill.",
+    "title": "Require a finish signal before accepting streamed model output",
+    "intro": "LangChain’s December 11 Fireworks release and December 12 OpenAI integration release enable finish-signal checks by default on supported endpoints. A connection can close after sending plausible text while the model response is still incomplete. Keep that partial output in a pending or interrupted state until the provider confirms how the response ended.",
     "points": [
       {
-        "title": "Keep the cues that distinguish nearby skills",
-        "text": "Write compact descriptions that say when to use each skill. If multiple entries share a path convention, state it once and keep paths unambiguous. Load the full instructions only when needed and keep detailed reference material in separate files."
+        "title": "Check the terminal status before committing",
+        "text": "For an endpoint with an explicit completion event, wait for it and inspect the outcome. For example, the OpenAI Responses API distinguishes completed, incomplete, and failed responses. Validate the final payload before committing it or handing it to another step. A completed model response can still ask for tools, so use the workflow’s own completion criteria too."
       },
       {
-        "title": "Test selection as well as prompt size",
-        "text": "Compare the original and compact listings on the same task set. Include paraphrases, tasks that sit between two similar skills, and tasks that need no skill. Check which instruction file the agent opens and whether the final result meets the task. A shorter listing can save input while making similar skills harder to distinguish."
+        "title": "Keep recovery scoped to the failed step",
+        "text": "When a stream closes with no finish signal, surface the incomplete step and keep any shown text labeled as partial. Retry using the step’s retry policy when it is safe. Preserve completed tool results and check any uncertain external operation before retrying work that could affect it."
       },
       {
-        "title": "Use supported hooks and measure actual usage",
-        "text": "Use the published formatting hooks where available. Record input tokens, cache behavior, and task success before and after changing the listing. Keep a small fixture for paths and overlapping descriptions so a runtime upgrade or new catalog entry cannot silently change how skills are presented."
+        "title": "Exercise the real provider path with a stub",
+        "text": "Return a few text chunks from a test endpoint and end the stream cleanly without a finish signal. Confirm the runtime raises an error or marks the step incomplete. Test explicit failure and successful completion too. Verify the same behaviors for any gateway or alternate endpoint you deploy, since defaults and terminal events can differ."
       }
     ],
-    "sourceTitle": "Deep Agents · 0.7.48 release",
-    "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.48",
-    "readingTitle": "Agent Skills · Progressive disclosure",
-    "readingUrl": "https://agentskills.io/specification#progressive-disclosure",
-    "readingSummary": "Defines a discovery stage with names and descriptions, followed by loading instructions and resources when needed.",
+    "sourceTitle": "LangChain OpenAI · 1.8.9 release",
+    "sourceUrl": "https://github.com/langchain-ai/langchain/releases/tag/langchain-openai%3D%3D1.8.9",
+    "readingTitle": "LangChain · Incomplete stream detection",
+    "readingUrl": "https://github.com/langchain-ai/langchain/pull/42321",
+    "readingSummary": "Explains how a clean end-of-stream can hide partial output and how the framework exposes an incomplete-stream error on supported paths.",
     "sources": [
       {
-        "title": "Deep Agents 0.7.48 release (December 9 UTC)",
-        "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.48",
-        "note": "Introduces public hooks for formatting skill locations and the listing."
+        "title": "LangChain OpenAI 1.8.9 (December 12 UTC)",
+        "url": "https://github.com/langchain-ai/langchain/releases/tag/langchain-openai%3D%3D1.8.9",
+        "note": "Enables finish-signal checking by default on the OpenAI integration’s own supported API path."
       },
       {
-        "title": "Deep Agents skills listing implementation",
-        "url": "https://github.com/langchain-ai/deepagents/pull/8320",
-        "note": "Gives the two public formatter names and an example of catalog size savings for one application."
+        "title": "LangChain Fireworks 1.8.1 (December 11 UTC)",
+        "url": "https://github.com/langchain-ai/langchain/releases/tag/langchain-fireworks%3D%3D1.8.1",
+        "note": "Enables the finish-signal requirement by default in the Fireworks integration."
       },
       {
-        "title": "Agent Skills specification · Progressive disclosure",
-        "url": "https://agentskills.io/specification#progressive-disclosure",
-        "note": "Separates skill metadata from the full instructions and referenced files."
+        "title": "LangChain core finish-signal implementation",
+        "url": "https://github.com/langchain-ai/langchain/pull/42321",
+        "note": "Documents the retryable error and separate control for whether to require a finish signal."
       },
       {
-        "title": "Deep Agents skills documentation",
-        "url": "https://docs.langchain.com/oss/python/deepagents/skills",
-        "note": "Describes how discovery metadata leads to loading the selected instructions."
+        "title": "LangChain OpenAI integration defaults",
+        "url": "https://github.com/langchain-ai/langchain/pull/42351",
+        "note": "Explains why a custom URL or client can leave the default check off."
+      },
+      {
+        "title": "OpenAI Responses API streaming events",
+        "url": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
+        "note": "Defines separate events for completed, incomplete, and failed responses."
       }
     ],
-    "reviewSummary": "Reviewed the December 9 formatting hooks, their implementation notes, and the progressive disclosure specification. The new hooks make a compact catalog practical to maintain. The reported token reduction comes from one catalog, and selection accuracy and actual cost still need to be measured for each workload.",
-    "reviewed": "2026-12-11",
-    "updated": "2026-12-11"
+    "reviewSummary": "Reviewed the December 11 and 12 integration releases, their core check, and the Responses event contract. The new defaults make truncated-output tests important when upgrading. The sources establish how missing finish signals are detected on supported paths. They do not establish a general guarantee for custom gateways or the correctness of a completed reply.",
+    "reviewed": "2026-12-12",
+    "updated": "2026-12-12"
   },
-  "featuredSystemId": "event-schema-registry",
+  "featuredSystemId": "versioned-vector-map-tiles",
   "trendHistory": [
+    {
+      "title": "Test skill selection when shortening the agent’s catalog",
+      "intro": "Deep Agents 0.7.48 added public hooks to customize how skill names, descriptions, and locations are written into the prompt. A large catalog adds repeated input even when only one skill is relevant. Shorten repeated text while keeping enough information for the agent to select and load the right skill.",
+      "points": [
+        {
+          "title": "Keep the cues that distinguish nearby skills",
+          "text": "Write compact descriptions that say when to use each skill. If multiple entries share a path convention, state it once and keep paths unambiguous. Load the full instructions only when needed and keep detailed reference material in separate files."
+        },
+        {
+          "title": "Test selection as well as prompt size",
+          "text": "Compare the original and compact listings on the same task set. Include paraphrases, tasks that sit between two similar skills, and tasks that need no skill. Check which instruction file the agent opens and whether the final result meets the task. A shorter listing can save input while making similar skills harder to distinguish."
+        },
+        {
+          "title": "Use supported hooks and measure actual usage",
+          "text": "Use the published formatting hooks where available. Record input tokens, cache behavior, and task success before and after changing the listing. Keep a small fixture for paths and overlapping descriptions so a runtime upgrade or new catalog entry cannot silently change how skills are presented."
+        }
+      ],
+      "sourceTitle": "Deep Agents · 0.7.48 release",
+      "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.48",
+      "readingTitle": "Agent Skills · Progressive disclosure",
+      "readingUrl": "https://agentskills.io/specification#progressive-disclosure",
+      "readingSummary": "Defines a discovery stage with names and descriptions, followed by loading instructions and resources when needed.",
+      "sources": [
+        {
+          "title": "Deep Agents 0.7.48 release (December 9 UTC)",
+          "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents%3D%3D0.7.48",
+          "note": "Introduces public hooks for formatting skill locations and the listing."
+        },
+        {
+          "title": "Deep Agents skills listing implementation",
+          "url": "https://github.com/langchain-ai/deepagents/pull/8320",
+          "note": "Gives the two public formatter names and an example of catalog size savings for one application."
+        },
+        {
+          "title": "Agent Skills specification · Progressive disclosure",
+          "url": "https://agentskills.io/specification#progressive-disclosure",
+          "note": "Separates skill metadata from the full instructions and referenced files."
+        },
+        {
+          "title": "Deep Agents skills documentation",
+          "url": "https://docs.langchain.com/oss/python/deepagents/skills",
+          "note": "Describes how discovery metadata leads to loading the selected instructions."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 9 formatting hooks, their implementation notes, and the progressive disclosure specification. The new hooks make a compact catalog practical to maintain. The reported token reduction comes from one catalog, and selection accuracy and actual cost still need to be measured for each workload.",
+      "reviewed": "2026-12-11",
+      "updated": "2026-12-11"
+    },
     {
       "title": "Bound concurrent agent tool calls at two levels",
       "intro": "Pydantic AI 2.80.0, released December 8, adds a configurable limit for concurrently executing tool calls. Vercel’s AI SDK 7.1 added a similar control on December 3. An agent can issue many lookups in one model turn, and several runs can hit the same downstream service at once. Give each run a limit and protect the shared dependency separately.",

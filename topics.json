@@ -6278,14 +6278,13 @@
     {
       "id": "kmp-prefix-function",
       "title": "KMP and the prefix function",
-      "subtitle": "Reuse matched prefixes instead of restarting after a mismatch.",
-      "summary": "The prefix table pi[i] records the length of the longest proper prefix of s[:i+1] that is also its suffix. When a new character mismatches, fall back from length j to pi[j−1] until a shorter border can extend. KMP uses this table to search text without moving the text pointer backward, taking O(n+m) time for text length n and pattern length m.",
+      "subtitle": "Find matching beginnings and endings, then reuse them while scanning.",
+      "summary": "Knuth–Morris–Pratt (KMP) uses a prefix table to keep the part of a match that still fits after a mismatch. The same table can identify repeating blocks and matching ends.",
       "principles": [
-        "A proper prefix excludes the entire string; prefix and suffix occurrences are allowed to overlap.",
-        "Build pi left to right: start j=pi[i−1]; while j>0 and s[i]!=s[j], set j=pi[j−1]; increment j on a match, then assign pi[i]=j.",
-        "During search, j is the length of the pattern prefix matching the text suffix read so far. On mismatch, follow prefix-table links before comparing the same text character again.",
-        "When j equals the pattern length, the match starts at i−m+1. To find overlapping matches, continue with j=pi[m−1].",
-        "Each successful extension increases j by one and each fallback decreases it, giving linear total work. The pattern table uses O(m) extra space."
+        "The prefix table entry pi[i] measures the longest proper prefix of the substring ending at i that also appears at its end.",
+        "If j matched characters cannot extend, pi[j − 1] gives the next shorter match worth trying.",
+        "On fallback, compare the same incoming character again. Move forward only once it matches or all candidates fail.",
+        "Each successful comparison can grow the matched length by one. Fallbacks spend that growth, so the full scan is linear."
       ],
       "conceptFrames": {
         "items": [
@@ -6300,51 +6299,67 @@
         "frames": [
           {
             "active": [
+              0
+            ],
+            "state": "i = 0 · pi [0]",
+            "caption": "A one-letter string has no nonempty proper prefix."
+          },
+          {
+            "active": [
               0,
+              1
+            ],
+            "state": "i = 1 · pi [0,0]",
+            "caption": "The last letter b differs from the first letter a."
+          },
+          {
+            "active": [
+              0,
+              2
+            ],
+            "state": "i = 2 · pi [0,0,1]",
+            "caption": "The new a matches the first letter. The border of aba is a."
+          },
+          {
+            "active": [
               1,
+              3
+            ],
+            "state": "i = 3 · pi [0,0,1,2]",
+            "caption": "Extend the existing border a with b. The border of abab is ab."
+          },
+          {
+            "active": [
               2,
-              3,
               4
             ],
-            "caption": "Build pi for ababaca. Through index 4, the longest border is aba, length 3.",
-            "state": "pi so far=[0,0,1,2,3]"
+            "state": "i = 4 · pi [0,0,1,2,3]",
+            "caption": "Extend ab with a. The border of ababa is aba."
           },
           {
             "active": [
               3,
               5
             ],
-            "caption": "At i=5, c does not match s[3]=b. Fall back using pi[2]=1.",
-            "state": "j: 3→1 · text position i stays 5"
+            "state": "i = 5 · c ≠ b · j goes from 3 to 1",
+            "caption": "The length-3 candidate cannot extend. Its next longest border has length pi[2] = 1."
           },
           {
             "active": [
+              0,
               1,
               5
             ],
-            "caption": "c also mismatches s[1]=b, so fall back to pi[0]=0. It mismatches a too.",
-            "state": "j: 1→0 · pi[5]=0"
+            "state": "i = 5 · j goes from 1 to 0 · pi[5] = 0",
+            "caption": "The same c mismatches b at index 1 and then a at index 0."
           },
           {
             "active": [
               0,
               6
             ],
-            "caption": "At i=6, a extends the length-zero border by one.",
-            "state": "pi[6]=1"
-          },
-          {
-            "active": [
-              0,
-              1,
-              2,
-              3,
-              4,
-              5,
-              6
-            ],
-            "caption": "Every fallback uses a previously proven border; no prefix needs to be rescanned from scratch.",
-            "state": "pi=[0,0,1,2,3,0,1]"
+            "state": "i = 6 · pi [0,0,1,2,3,0,1]",
+            "caption": "The last a matches the first a and starts a length-1 border."
           }
         ]
       },
@@ -6355,7 +6370,7 @@
           "url": "https://leetcode.com/problems/find-the-index-of-the-first-occurrence-in-a-string/",
           "difficulty": "Easy",
           "prompt": "Return the first position of needle inside haystack, or −1 if no occurrence exists.",
-          "why": "Build the prefix table for needle and scan haystack with one matched-length pointer. A mismatch changes only that pointer through failure links; the text position never retreats.",
+          "why": "Build the prefix table for the needle. On a mismatch, shorten the matched prefix and retry the same text character.",
           "visual": {
             "items": [
               "a",
@@ -6372,26 +6387,45 @@
                 "active": [
                   0,
                   1,
+                  2
+                ],
+                "state": "Needle pi [0,0,1,2,3,0] · j = 3",
+                "caption": "The text starts with aba, matching the first three needle letters."
+              },
+              {
+                "active": [
+                  0,
+                  1,
                   2,
                   3,
                   4
                 ],
-                "caption": "Search needle=ababac in haystack=abababac. After text index 4, five pattern characters match.",
-                "state": "pattern pi=[0,0,1,2,3,0] · j=5"
+                "state": "Through text index 4 · j = 5",
+                "caption": "The first five letters now match ababa."
+              },
+              {
+                "active": [
+                  2,
+                  3,
+                  4,
+                  5
+                ],
+                "state": "i = 5 · j falls from 5 to 3",
+                "caption": "Text b fails against needle c. The suffix aba at text indices 2 through 4 can stay matched."
               },
               {
                 "active": [
                   5
                 ],
-                "caption": "Text index 5 is b but needle[5] is c. Fall back to pi[4]=3, then match that same b against needle[3].",
-                "state": "j: 5→3→4 · i remains 5"
+                "state": "i = 5 · b matches needle[3] · j = 4",
+                "caption": "Compare the same text character with the next letter after aba."
               },
               {
                 "active": [
                   6
                 ],
-                "caption": "The next a matches needle[4].",
-                "state": "j=5"
+                "state": "i = 6 · a matches needle[4] · j = 5",
+                "caption": "Extend the surviving match by one."
               },
               {
                 "active": [
@@ -6402,10 +6436,24 @@
                   6,
                   7
                 ],
-                "caption": "The final c completes all six pattern characters.",
-                "state": "start=7−6+1=2 · return 2"
+                "state": "i = 7 · j = 6 · Result 2",
+                "caption": "The final c completes ababac. Its first character is at index 2."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "haystack = \"abababac\", needle = \"ababac\". Indices start at 0.",
+            "output": "2.",
+            "steps": [
+              "Build the needle table [0,0,1,2,3,0]. The length-5 prefix ababa ends in its length-3 border aba.",
+              "Read haystack indices 0 through 4. Each matches the corresponding needle letter, so j reaches 5.",
+              "At text index 5, b fails against the needle’s c. Fall back from length 5 to pi[4] = 3. Try the same b against needle index 3, where it matches. Now j is 4.",
+              "The letters a and c at text indices 6 and 7 finish the needle. Return 7 − 6 + 1 = 2.",
+              "Quick check. If the final c in the text were a b, would this example still match? No. The needle needs a c and the edited text has none, so return −1."
+            ],
+            "whyItWorks": "A shorter match after a mismatch has to start inside the text that already matched. Its characters are a suffix of that match and a prefix of the needle. The table enumerates those possible lengths from longest to shortest. The first completed match ends earliest and therefore starts earliest.",
+            "cost": "Build the length-m pattern table and scan text of length n in O(n + m) time. Only the pattern table takes O(m) extra space.",
+            "pitfall": "At a mismatch, use pi[j − 1], the border of the j matched letters. Retest the same text character before advancing."
           }
         },
         {
@@ -6414,7 +6462,7 @@
           "url": "https://leetcode.com/problems/repeated-substring-pattern/",
           "difficulty": "Easy",
           "prompt": "Decide whether the string consists of two or more copies of a shorter substring.",
-          "why": "Let L=pi[n−1] and candidate period p=n−L. Repetition exists exactly when L>0 and n%p==0. A border alone is insufficient unless the candidate period tiles the full length.",
+          "why": "A border of length L yields a period p = n − L. The shortest period gives a repeated block when it is shorter than n and divides n evenly.",
           "visual": {
             "items": [
               "a",
@@ -6429,13 +6477,22 @@
                 "active": [
                   0,
                   1,
+                  2
+                ],
+                "state": "Prefix aba · pi [0,0,1]",
+                "caption": "The first three letters have a one-letter border."
+              },
+              {
+                "active": [
+                  0,
+                  1,
                   2,
                   3,
                   4,
                   5
                 ],
-                "caption": "For ababab, build the border lengths for every prefix.",
-                "state": "pi=[0,0,1,2,3,4]"
+                "state": "Full table [0,0,1,2,3,4]",
+                "caption": "The common prefix and suffix abab match across four positions."
               },
               {
                 "active": [
@@ -6444,8 +6501,8 @@
                   2,
                   3
                 ],
-                "caption": "The longest proper border is abab, length L=4.",
-                "state": "n=6 · p=n−L=2"
+                "state": "L = 4 · p = 6 − 4 = 2",
+                "caption": "The suffix begins two positions after the prefix. Shifting by two aligns them."
               },
               {
                 "active": [
@@ -6456,19 +6513,23 @@
                   4,
                   5
                 ],
-                "caption": "The candidate block ab tiles all six characters exactly three times.",
-                "state": "L>0 and 6%2=0 → true"
-              },
-              {
-                "active": [
-                  0,
-                  1,
-                  2
-                ],
-                "caption": "Contrast aba: its border length is 1, but candidate period 2 does not divide length 3.",
-                "state": "a nonempty border alone does not prove repetition"
+                "state": "6 is divisible by 2 · ab | ab | ab · true",
+                "caption": "The two-letter block tiles every position with no leftover letters."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "s = \"ababab\". Decide if copies of one shorter block make the whole string.",
+            "output": "true. The block \"ab\" repeats three times.",
+            "steps": [
+              "Build pi as [0,0,1,2,3,4]. The first and last four letters are both abab.",
+              "The suffix copy of abab starts at index 2, so shifting by p = 6 − 4 = 2 aligns every overlapping letter.",
+              "Check that 6 is divisible by 2. It is, so the length-2 prefix ab covers the whole string exactly three times.",
+              "Quick check. Is aba a repetition? No. Its border a gives period 2, and length 3 would leave a partial copy."
+            ],
+            "whyItWorks": "A border of length L is exactly the equality created by shifting n − L positions, so the longest border gives the shortest valid shift. In a truly repeating string, let d be the length of a repeated block. A smaller shift p still matches across the seam of two such blocks, so it rotates the d letters onto equal letters. Repeated rotations split those positions into cycles spaced by the greatest common divisor of p and d. That divisor is also a period. The smallest period must therefore divide d and the full length.",
+            "cost": "The prefix table takes O(n) time and O(n) extra space. Checking the last entry and divisibility takes constant time.",
+            "pitfall": "Require both a nonempty border and exact divisibility. One full copy of the original string does not satisfy the problem."
           }
         },
         {
@@ -6477,35 +6538,39 @@
           "url": "https://leetcode.com/problems/longest-happy-prefix/",
           "difficulty": "Hard",
           "prompt": "Return the longest nonempty prefix that is also a proper suffix, or an empty string when none exists.",
-          "why": "Compute the prefix function once and return s[:pi[n−1]]. The table directly answers the longest-border question, including overlapping prefix and suffix occurrences.",
+          "why": "The last prefix-table entry is already the length of the longest proper prefix that is also a suffix.",
           "visual": {
             "items": [
               "a",
               "b",
               "a",
               "b",
-              "a",
-              "b"
+              "a"
             ],
             "frames": [
               {
                 "active": [
                   0,
-                  1,
-                  2
+                  1
                 ],
-                "caption": "At prefix aba, a is both prefix and suffix, giving pi[2]=1.",
-                "state": "pi=[0,0,1]"
+                "state": "Through index 1 · pi [0,0]",
+                "caption": "No nonempty proper prefix of ab is a suffix."
               },
               {
                 "active": [
                   0,
+                  2
+                ],
+                "state": "Through index 2 · pi [0,0,1]",
+                "caption": "The first and last a match."
+              },
+              {
+                "active": [
                   1,
-                  2,
                   3
                 ],
-                "caption": "At prefix abab, ab is a border of length 2.",
-                "state": "pi[3]=2"
+                "state": "Through index 3 · pi [0,0,1,2]",
+                "caption": "Extend the border a to ab."
               },
               {
                 "active": [
@@ -6513,26 +6578,69 @@
                   1,
                   2,
                   3,
-                  4,
-                  5
+                  4
                 ],
-                "caption": "At the end, prefix abab equals suffix abab beginning at index 2. Overlap is allowed.",
-                "state": "pi[5]=4"
+                "state": "Through index 4 · pi [0,0,1,2,3]",
+                "caption": "The prefix and suffix aba share the middle a at index 2."
               },
               {
                 "active": [
                   0,
                   1,
-                  2,
-                  3
+                  2
                 ],
-                "caption": "Return the first four characters. The full string is excluded by the proper-prefix definition.",
-                "state": "answer=\"abab\" · O(n) time and space"
+                "state": "Result \"aba\"",
+                "caption": "Return the first three characters."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "s = \"ababa\". Find its longest nonempty proper prefix that is also a suffix.",
+            "output": "\"aba\".",
+            "steps": [
+              "The prefixes a and ab have no nonempty borders. Start pi with [0,0].",
+              "At index 2, the final a matches the first a. That gives pi[2] = 1.",
+              "At index 3, extend a to ab. At index 4, extend ab to aba. The table is [0,0,1,2,3].",
+              "The last entry is 3, so take the first three letters, aba. The prefix occupies indices 0 through 2 and the suffix occupies indices 2 through 4.",
+              "Quick check. What would abc return? The empty string. Neither a nor ab is a suffix."
+            ],
+            "whyItWorks": "The table construction finds the longest border for each prefix. At the final entry, the processed prefix is the entire input, so its border length answers the question directly.",
+            "cost": "Building the table and returning up to n characters uses O(n) time. The table uses O(n) extra space.",
+            "pitfall": "The two copies can share indices. A proper prefix excludes the entire input, but a border can be longer than half the input."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Imagine searching for ababac. You have already matched ababa when the next text letter is b. The pattern needed c, so that full match fails. But the last three letters you matched are aba, which is also how the pattern starts. Keep those three letters and try the same b again. The prefix table records how many letters you can safely keep.",
+        "terms": [
+          {
+            "term": "Prefix and suffix",
+            "definition": "A prefix starts at the first character and a suffix ends at the last character. A proper prefix is shorter than the whole string."
+          },
+          {
+            "term": "Border",
+            "definition": "A proper prefix that is also a suffix of the same string. In ababa, aba is a border of length 3. The two occurrences can overlap."
+          },
+          {
+            "term": "Prefix table",
+            "definition": "An array called pi. At index i it records the longest border of the first i + 1 characters, using 0 when there is no nonempty border."
+          },
+          {
+            "term": "Fallback",
+            "definition": "Change the current matched length j to pi[j − 1]. This keeps the longest shorter prefix that still matches the end of what you have already seen."
+          }
+        ],
+        "steps": [
+          "Set pi[0] to 0. At each later index i, start with j = pi[i − 1], the longest border before this character.",
+          "Compare the new character at i with the character at j, the next slot in the candidate prefix. On a mismatch and j > 0, replace j with pi[j − 1] and compare again. On a match, add one. Record the resulting j as pi[i].",
+          "When searching a separate text, use the pattern’s table. Keep j as the length of the pattern prefix that matches the end of the text read so far. A full match of length m ending at index i starts at i − m + 1.",
+          "Each new character adds at most one to j. Each fallback decreases j, giving O(m) time to build a length-m table and O(n) time to scan a length-n text. The table uses O(m) extra space."
+        ],
+        "check": {
+          "question": "You have matched ababa, length 5. Its longest border is aba. If the next letter fails to extend length 5, what length do you try next?",
+          "answer": "Try length 3 because pi[4] = 3. The last three letters still match the pattern’s first three. Compare the same incoming letter again."
+        }
+      }
     },
     {
       "id": "merge-sort-counting",
@@ -7509,5 +7617,5 @@
       }
     }
   ],
-  "featuredTopicId": "monotonic-deque"
+  "featuredTopicId": "kmp-prefix-function"
 }
