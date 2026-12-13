@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-12T21:01:17+08:00",
+  "lastUpdated": "2026-12-13T23:24:10+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -6442,6 +6442,165 @@
         ],
         "verify": "Render a boundary-crossing road, update and delete a feature, then simulate an incomplete build and a rollback. Confirm each viewport uses one compatible release."
       }
+    },
+    "billing-usage-metering": {
+      "intro": "Record usage in an append-only ledger, derive a provisional view, and close each statement over a fixed set of accepted usage and adjustments.",
+      "sections": [
+        {
+          "title": "Scope and define the billing contract",
+          "body": "Trusted producers report integer usage units for an account and meter. Customers read provisional usage and finalized monthly statements. Use UTC month boundaries and a 48-hour lateness window. The occurrence time determines the nominal month. The server records acceptance time and decides whether the usage maps to that month’s statement or to a later adjustment. Scope the service to quantities and traceable statement lines. Payment collection, taxes, and pricing negotiation remain outside the case."
+        },
+        {
+          "title": "Accept usage once per logical event",
+          "body": "A producer assigns a stable event ID before sending and reuses it on retry. Store the account, producer, event ID, meter, units, occurrence time, and accepted disposition. Use a unique key on account, producer, and event ID. If a duplicate has the same payload, return its original result. Flag reuse with a different payload. Make the ledger insert and an outbox row commit together. Send success only after the commit. A producer that loses the response can ask again with the same ID and recover its receipt."
+        },
+        {
+          "title": "Build a provisional usage view",
+          "body": "An outbox relay sends committed ledger changes to a stream. A consumer updates the account’s provisional per-meter totals. In one transaction, record the event ID as applied and increment that bucket if the ID is new. Commit the stream offset after the update. A crash can replay the message, and the applied-event record prevents it from changing the total again. Show the view as provisional with its freshness. Rebuild it from the ledger when a reconciliation check detects drift."
+        },
+        {
+          "title": "Close the month over a fixed ledger set",
+          "body": "Give each account and month a period row. Admission to the nominal period takes a short row lock and checks the UTC deadline using the server clock. The close worker takes the same lock after the grace window, marks the period closed, and prevents any further base entries for it. Compute the final statement from ledger rows assigned to that period and posted adjustments, using the frozen set. Commit a statement ID and immutable lines. If generation fails, rerun from the same closed set. Keep the dashboard rollup out of this calculation. At scale, measure contention on busy accounts before moving to sharded ingestion with a coordinated close."
+        },
+        {
+          "title": "Account for late entries and verify",
+          "body": "An accepted event after close retains its original occurrence time and creates one separately identified adjustment assigned to an open statement. Record the adjustment and source link in the same acceptance transaction. Check that the destination period is still open under its row lock. Finalization counts each event as either a normal line contribution or an adjustment, and each adjustment belongs to one period. For example, accepted values 5 and 7 with a retry of the 5 yield 12 units. A late 3 leaves that statement at 12 and appears as a separate 3-unit adjustment on a later statement. Test event ID conflicts, retries after commit, a consumer crash before its offset commit, and an event arriving during close. Reconcile published line totals directly against the frozen ledger set."
+        }
+      ],
+      "board": [
+        {
+          "title": "Accept a usage event",
+          "steps": [
+            {
+              "name": "Usage producer",
+              "detail": "Sends units and a stable event ID."
+            },
+            {
+              "name": "Metering API",
+              "detail": "Validates the event and determines its nominal period."
+            },
+            {
+              "name": "Usage ledger",
+              "detail": "Deduplicates the event and commits its disposition and outbox row.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Metering API",
+              "detail": "Returns the durable receipt or the receipt from an earlier submission."
+            }
+          ]
+        },
+        {
+          "title": "Read provisional usage",
+          "steps": [
+            {
+              "name": "Outbox relay",
+              "detail": "Publishes committed ledger changes to a replayable stream.",
+              "stackIds": [
+                "ledger",
+                "stream"
+              ]
+            },
+            {
+              "name": "Rollup worker",
+              "detail": "Applies each event ID to its derived bucket once.",
+              "stackIds": [
+                "ledger",
+                "stream"
+              ]
+            },
+            {
+              "name": "Usage API",
+              "detail": "Returns provisional totals and freshness to the customer."
+            }
+          ]
+        },
+        {
+          "title": "Finalize a statement and handle late usage",
+          "steps": [
+            {
+              "name": "Close worker and period row",
+              "detail": "Close admission to the month after the lateness window.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Statement builder",
+              "detail": "Sum assigned usage and adjustments from the frozen ledger set.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Statement store",
+              "detail": "Publish immutable lines that can be audited against their sources.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Metering API",
+              "detail": "Record later events as linked adjustments for an open period.",
+              "stackIds": [
+                "ledger"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "ledger",
+          "name": "PostgreSQL usage ledger and period table",
+          "role": "Authoritative accepted events, deduplication, period assignment, and finalized statements.",
+          "reason": "A unique key guards event identity. A row lock serializes period admission and closing. Ledger writes and their outbox rows can commit in one transaction.",
+          "tradeoff": "A popular account can contend on its period row. Short admission transactions and measured close latency matter before choosing a more distributed design.",
+          "highlight": true
+        },
+        {
+          "id": "stream",
+          "name": "Apache Kafka change stream",
+          "role": "Delivers ledger changes to provisional rollup workers.",
+          "reason": "Consumers can resume from committed offsets and may replay events after a crash. The rollup’s apply marker makes replay harmless to the totals.",
+          "tradeoff": "The dashboard can lag the ledger, and consumer state needs a rebuild path. The final statement uses the ledger directly.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Ingest usage, show provisional totals, close monthly statements, and record late-event adjustments.",
+        "constraints": "Trusted producers, stable event IDs, UTC periods, 48-hour grace window, deterministic final statements, and replayable ingestion.",
+        "outOfScope": "Taking payment, tax assessment, and live quota enforcement.",
+        "entities": "Account, producer event ID, meter, units, occurrence and acceptance times, period, adjustment, statement line.",
+        "interfaces": [
+          {
+            "call": "POST /usage-events",
+            "purpose": "Record an event or return the outcome of the original submission."
+          },
+          {
+            "call": "GET /accounts/{id}/usage?month=",
+            "purpose": "Return provisional per-meter totals and freshness."
+          },
+          {
+            "call": "GET /accounts/{id}/statements/{month}",
+            "purpose": "Return finalized usage and adjustment lines."
+          }
+        ],
+        "baseline": "Deduplicate usage in a ledger, build provisional totals asynchronously, then freeze the accepted set for each period and compute a statement. Keep late usage as linked adjustments.",
+        "deepDives": [
+          {
+            "question": "Can an event appear twice if a producer retries and a rollup worker also crashes?",
+            "response": "The acceptance key allows one ledger event per logical usage record. The worker’s apply marker commits with its rollup increment. A duplicate delivery after processing has no effect, even if the stream offset was never saved."
+          },
+          {
+            "question": "What happens to an event that races the monthly close?",
+            "response": "The admission transaction and the close worker coordinate on the period row. Requests accepted within the grace window can join the frozen set. An event accepted after the deadline becomes a linked adjustment. The lock can create contention, and it makes which set owns each event explicit."
+          }
+        ],
+        "verify": "Send duplicate and late events while closing a period, restart a consumer before its offset commit, and recompute every final line from the ledger to verify quantities."
+      }
     }
   },
   "systems": [
@@ -7066,63 +7225,129 @@
         "Show how a road that crosses a tile boundary is rendered smoothly on both sides.",
         "Explain how readers continue during a failed build and what rollback changes."
       ]
+    },
+    {
+      "id": "billing-usage-metering",
+      "title": "Design a usage metering service for billing",
+      "topic": "Deduplicating usage, closing periods, and late-event adjustments",
+      "tag": "Advanced",
+      "scenario": "A cloud API bills accounts by recorded usage. Producers may resend events after a timeout and some arrive late. Build a service that ingests usage, shows provisional totals, and publishes a final monthly usage statement whose totals can be audited.",
+      "guide": [
+        "Define an event identity, its nominal billing period, and the rule for late arrivals.",
+        "Trace a usage event through durable acceptance and the customer’s provisional view.",
+        "Explain what makes a finalized statement reproducible when events and retries arrive during close.",
+        "Show how a late event is accounted for after a statement is finalized."
+      ]
     }
   ],
   "trend": {
-    "title": "Require a finish signal before accepting streamed model output",
-    "intro": "LangChain’s December 11 Fireworks release and December 12 OpenAI integration release enable finish-signal checks by default on supported endpoints. A connection can close after sending plausible text while the model response is still incomplete. Keep that partial output in a pending or interrupted state until the provider confirms how the response ended.",
+    "title": "Plan for agent sessions to expire while a task waits",
+    "intro": "The December 12 OpenAI Python and TypeScript SDK releases expose managed agent session expiration. The API measures it from the most recent session activity. A task waiting for a person or external system can outlive a session, so make that transition part of the workflow.",
     "points": [
       {
-        "title": "Check the terminal status before committing",
-        "text": "For an endpoint with an explicit completion event, wait for it and inspect the outcome. For example, the OpenAI Responses API distinguishes completed, incomplete, and failed responses. Validate the final payload before committing it or handing it to another step. A completed model response can still ask for tools, so use the workflow’s own completion criteria too."
+        "title": "Give the application a durable task record",
+        "text": "Keep the task status, approved scope, artifact references, and confirmed external outcomes in your own store where your retention policy allows. Map the task to the current provider session. Persist checkpoints as work advances so a session expiry does not make you guess what already happened."
       },
       {
-        "title": "Keep recovery scoped to the failed step",
-        "text": "When a stream closes with no finish signal, surface the incomplete step and keep any shown text labeled as partial. Retry using the step’s retry policy when it is safe. Preserve completed tool results and check any uncertain external operation before retrying work that could affect it."
+        "title": "Handle the provider’s expiry and inactivity rules",
+        "text": "Set an inactivity window based on how long the work normally waits. Use the provider’s last activity time as a hint for the UI and reconcile against the recorded session state and expiry events. In this API, messages, turn activity, and some session updates reset the inactivity timer."
       },
       {
-        "title": "Exercise the real provider path with a stub",
-        "text": "Return a few text chunks from a test endpoint and end the stream cleanly without a finish signal. Confirm the runtime raises an error or marks the step incomplete. Test explicit failure and successful completion too. Verify the same behaviors for any gateway or alternate endpoint you deploy, since defaults and terminal events can differ."
+        "title": "Test continuation after the wait",
+        "text": "Let a staging session expire while a test task awaits input. When a user comes back, show that the old session ended. If the task can continue, start a fresh session using the permitted checkpoint and recheck any pending approval or external outcome. Verify that previously completed test actions are not submitted again. Test project configurations that lack expiration support too."
       }
     ],
-    "sourceTitle": "LangChain OpenAI · 1.8.9 release",
-    "sourceUrl": "https://github.com/langchain-ai/langchain/releases/tag/langchain-openai%3D%3D1.8.9",
-    "readingTitle": "LangChain · Incomplete stream detection",
-    "readingUrl": "https://github.com/langchain-ai/langchain/pull/42321",
-    "readingSummary": "Explains how a clean end-of-stream can hide partial output and how the framework exposes an incomplete-stream error on supported paths.",
+    "sourceTitle": "OpenAI Python SDK · 3.68.0 release",
+    "sourceUrl": "https://github.com/openai/openai-python/releases/tag/v3.68.0",
+    "readingTitle": "OpenAI Agents API · Limit session retention",
+    "readingUrl": "https://developers.openai.com/api/docs/guides/agents-api/sessions/manage#limit-session-retention",
+    "readingSummary": "Describes the inactivity anchor, the configured timeout, and the actions that update last activity.",
     "sources": [
       {
-        "title": "LangChain OpenAI 1.8.9 (December 12 UTC)",
-        "url": "https://github.com/langchain-ai/langchain/releases/tag/langchain-openai%3D%3D1.8.9",
-        "note": "Enables finish-signal checking by default on the OpenAI integration’s own supported API path."
+        "title": "OpenAI Python SDK 3.68.0 (December 12)",
+        "url": "https://github.com/openai/openai-python/releases/tag/v3.68.0",
+        "note": "Adds support for agent session expiration."
       },
       {
-        "title": "LangChain Fireworks 1.8.1 (December 11 UTC)",
-        "url": "https://github.com/langchain-ai/langchain/releases/tag/langchain-fireworks%3D%3D1.8.1",
-        "note": "Enables the finish-signal requirement by default in the Fireworks integration."
+        "title": "OpenAI TypeScript SDK 7.74.0 (December 12)",
+        "url": "https://github.com/openai/openai-node/releases/tag/v7.74.0",
+        "note": "Adds the same feature to the TypeScript client."
       },
       {
-        "title": "LangChain core finish-signal implementation",
-        "url": "https://github.com/langchain-ai/langchain/pull/42321",
-        "note": "Documents the retryable error and separate control for whether to require a finish signal."
+        "title": "OpenAI Agents API session management",
+        "url": "https://developers.openai.com/api/docs/guides/agents-api/sessions/manage#limit-session-retention",
+        "note": "Documents the inactivity clock and which operations reset it."
       },
       {
-        "title": "LangChain OpenAI integration defaults",
-        "url": "https://github.com/langchain-ai/langchain/pull/42351",
-        "note": "Explains why a custom URL or client can leave the default check off."
+        "title": "OpenAI Agents API Create session reference",
+        "url": "https://developers.openai.com/api/reference/resources/beta/subresources/agents/subresources/sessions/methods/create",
+        "note": "Documents the field and says to omit it when expiration is unavailable."
       },
       {
-        "title": "OpenAI Responses API streaming events",
-        "url": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
-        "note": "Defines separate events for completed, incomplete, and failed responses."
+        "title": "OpenAI Agents API events reference",
+        "url": "https://developers.openai.com/api/reference/typescript/resources/beta/subresources/agents",
+        "note": "Describes the session-expired event emitted before the stream closes."
       }
     ],
-    "reviewSummary": "Reviewed the December 11 and 12 integration releases, their core check, and the Responses event contract. The new defaults make truncated-output tests important when upgrading. The sources establish how missing finish signals are detected on supported paths. They do not establish a general guarantee for custom gateways or the correctness of a completed reply.",
-    "reviewed": "2026-12-12",
-    "updated": "2026-12-12"
+    "reviewSummary": "Reviewed the December 12 SDK releases and the session expiration contract. The feature makes an explicit inactivity policy available on supported configurations. The documentation establishes the timer and event behavior for this API. Application checkpoints, recovery of waiting work, and retention outside the provider still depend on the workflow.",
+    "reviewed": "2026-12-13",
+    "updated": "2026-12-13"
   },
-  "featuredSystemId": "versioned-vector-map-tiles",
+  "featuredSystemId": "billing-usage-metering",
   "trendHistory": [
+    {
+      "title": "Require a finish signal before accepting streamed model output",
+      "intro": "LangChain’s December 11 Fireworks release and December 12 OpenAI integration release enable finish-signal checks by default on supported endpoints. A connection can close after sending plausible text while the model response is still incomplete. Keep that partial output in a pending or interrupted state until the provider confirms how the response ended.",
+      "points": [
+        {
+          "title": "Check the terminal status before committing",
+          "text": "For an endpoint with an explicit completion event, wait for it and inspect the outcome. For example, the OpenAI Responses API distinguishes completed, incomplete, and failed responses. Validate the final payload before committing it or handing it to another step. A completed model response can still ask for tools, so use the workflow’s own completion criteria too."
+        },
+        {
+          "title": "Keep recovery scoped to the failed step",
+          "text": "When a stream closes with no finish signal, surface the incomplete step and keep any shown text labeled as partial. Retry using the step’s retry policy when it is safe. Preserve completed tool results and check any uncertain external operation before retrying work that could affect it."
+        },
+        {
+          "title": "Exercise the real provider path with a stub",
+          "text": "Return a few text chunks from a test endpoint and end the stream cleanly without a finish signal. Confirm the runtime raises an error or marks the step incomplete. Test explicit failure and successful completion too. Verify the same behaviors for any gateway or alternate endpoint you deploy, since defaults and terminal events can differ."
+        }
+      ],
+      "sourceTitle": "LangChain OpenAI · 1.8.9 release",
+      "sourceUrl": "https://github.com/langchain-ai/langchain/releases/tag/langchain-openai%3D%3D1.8.9",
+      "readingTitle": "LangChain · Incomplete stream detection",
+      "readingUrl": "https://github.com/langchain-ai/langchain/pull/42321",
+      "readingSummary": "Explains how a clean end-of-stream can hide partial output and how the framework exposes an incomplete-stream error on supported paths.",
+      "sources": [
+        {
+          "title": "LangChain OpenAI 1.8.9 (December 12 UTC)",
+          "url": "https://github.com/langchain-ai/langchain/releases/tag/langchain-openai%3D%3D1.8.9",
+          "note": "Enables finish-signal checking by default on the OpenAI integration’s own supported API path."
+        },
+        {
+          "title": "LangChain Fireworks 1.8.1 (December 11 UTC)",
+          "url": "https://github.com/langchain-ai/langchain/releases/tag/langchain-fireworks%3D%3D1.8.1",
+          "note": "Enables the finish-signal requirement by default in the Fireworks integration."
+        },
+        {
+          "title": "LangChain core finish-signal implementation",
+          "url": "https://github.com/langchain-ai/langchain/pull/42321",
+          "note": "Documents the retryable error and separate control for whether to require a finish signal."
+        },
+        {
+          "title": "LangChain OpenAI integration defaults",
+          "url": "https://github.com/langchain-ai/langchain/pull/42351",
+          "note": "Explains why a custom URL or client can leave the default check off."
+        },
+        {
+          "title": "OpenAI Responses API streaming events",
+          "url": "https://developers.openai.com/api/reference/resources/responses/streaming-events",
+          "note": "Defines separate events for completed, incomplete, and failed responses."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 11 and 12 integration releases, their core check, and the Responses event contract. The new defaults make truncated-output tests important when upgrading. The sources establish how missing finish signals are detected on supported paths. They do not establish a general guarantee for custom gateways or the correctness of a completed reply.",
+      "reviewed": "2026-12-12",
+      "updated": "2026-12-12"
+    },
     {
       "title": "Test skill selection when shortening the agent’s catalog",
       "intro": "Deep Agents 0.7.48 added public hooks to customize how skill names, descriptions, and locations are written into the prompt. A large catalog adds repeated input even when only one skill is relevant. Shorten repeated text while keeping enough information for the agent to select and load the right skill.",
