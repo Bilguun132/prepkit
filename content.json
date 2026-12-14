@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-13T23:24:10+08:00",
+  "lastUpdated": "2026-12-14T08:06:46+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -6601,6 +6601,190 @@
         ],
         "verify": "Send duplicate and late events while closing a period, restart a consumer before its offset commit, and recompute every final line from the ledger to verify quantities."
       }
+    },
+    "photo-duplicate-detection": {
+      "intro": "Keep versioned photo bytes and user decisions authoritative, then build a searchable fingerprint index and candidate suggestions in the background.",
+      "sections": [
+        {
+          "title": "Agree on the scope and quality targets",
+          "body": "Users upload images, review suggested pairs, and confirm or dismiss them. Suggestions are account-private, and confirmation records a decision. File deletion stays an explicit library action. Start with exact copies and lightly recompressed or resized images. Images undergoing processing show a pending state. Upload completion only requires a stored original and a durable job. Set a target such as 95% of suggestions being ready within 60 seconds under expected load, then measure it."
+        },
+        {
+          "title": "Store the exact version that will be processed",
+          "body": "Issue a scoped upload URL for a new object key. At completion, verify the object version belongs to that upload. Save the account, asset ID, generation, and S3 version ID in PostgreSQL and enqueue a durable job in the same transaction. Repeating completion for the same asset generation returns its original result. The worker streams that pinned version, computes a SHA-256 digest of the file bytes, and decodes a size-limited image using a versioned normalization that handles orientation. Compute an OpenCV PHash on the normalized pixels. Record hashes only if the generation is still current and active. An unsupported or invalid image can keep its exact digest and expose a clear status for visual matching."
+        },
+        {
+          "title": "Find candidates and verify the distance",
+          "body": "Look up the digest within the same account for exact-copy candidates. Compare bytes if the product needs to assert exact equality. For visual matches, split a 64-bit perceptual hash into four 16-bit bands and store each under an index on account, hash version, band number, and band value. With at most three changed bits, at least one of the four bands must be unchanged. Look up the four buckets, deduplicate their candidate IDs, and compute Hamming distance by counting the differing bits of each full hash. Filter for distance at most three in this example and exclude the same asset. Hash closeness is a heuristic for visual similarity. Measure misses and false suggestions with labeled image pairs before selecting a threshold."
+        },
+        {
+          "title": "Make progress durable and decisions authoritative",
+          "body": "Commit fingerprints and the match job together before comparison starts. This means two simultaneous uploads can discover each other once the later fingerprint commits. Workers claim jobs with a lease and retry on expiry. Store suggestions with a unique key on account and the two ordered asset generations so repeated work updates the same pair. Store user decisions independently of the derived suggestions. At publication and when serving suggestions, verify that the pair still refers to active, current assets. Keep publication and deletion coordinated on the asset rows so stale work cannot restore a deleted pair. The decision filter keeps an already reviewed pair from returning after a rebuild."
+        },
+        {
+          "title": "Handle dense buckets and hash upgrades",
+          "body": "The simple indexed design still has a worst case of comparing the whole account. Track candidate counts, processing time, and per-account backlog. For a dense bucket, page through candidates in a durable job. Give each account a fair share of worker time and show when results are still pending. Silently discarding candidates can miss pairs within the distance threshold. To upgrade the hash, compute the new version alongside the old one and compare within a single version. Switch the account after backfill and verification. Preserve reviewed decisions keyed to the asset generations."
+        }
+      ],
+      "board": [
+        {
+          "title": "Upload and compute fingerprints",
+          "steps": [
+            {
+              "name": "Photo client",
+              "detail": "Uploads an image to a scoped key and reports the stored object version.",
+              "stackIds": [
+                "object-store"
+              ]
+            },
+            {
+              "name": "Upload API and catalog",
+              "detail": "Commit the active generation, pinned object version, and fingerprint job.",
+              "stackIds": [
+                "catalog",
+                "object-store"
+              ]
+            },
+            {
+              "name": "Fingerprint worker",
+              "detail": "Reads the pinned bytes and derives a file digest and a visual hash.",
+              "stackIds": [
+                "object-store",
+                "image-hash"
+              ]
+            },
+            {
+              "name": "Fingerprint index",
+              "detail": "Commit the digest and bands with a match job once the generation is verified.",
+              "stackIds": [
+                "catalog",
+                "band-index"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Suggest and review a pair",
+          "steps": [
+            {
+              "name": "Match worker",
+              "detail": "Fetches exact-digest hits and same-account matches from four band lookups.",
+              "stackIds": [
+                "band-index"
+              ]
+            },
+            {
+              "name": "Pair scorer",
+            "detail": "Verifies exact candidates and checks full-hash distance for visual candidates.",
+              "stackIds": [
+                "image-hash",
+                "catalog"
+              ]
+            },
+            {
+              "name": "Suggestions API",
+              "detail": "Returns current pairs and stores the user’s review decision separately.",
+              "stackIds": [
+                "catalog"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover work after a retry or deletion",
+          "steps": [
+            {
+              "name": "Job table",
+              "detail": "Makes the same generation’s job claimable after its lease expires.",
+              "stackIds": [
+                "catalog"
+              ]
+            },
+            {
+              "name": "Catalog check",
+              "detail": "Drops work for a generation that was replaced or deleted.",
+              "stackIds": [
+                "catalog"
+              ]
+            },
+            {
+              "name": "Match and review tables",
+              "detail": "Retry updates the existing pair. The user’s previous decision stays attached.",
+              "stackIds": [
+                "catalog"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "object-store",
+          "name": "Amazon S3 with Versioning",
+          "role": "Stores original photo bytes.",
+          "reason": "Pinning the version ID gives a retried job the same input even if a new object version exists.",
+          "tradeoff": "Versioned bytes have a storage cost. Permanent deletion must remove the applicable versions under the retention policy."
+        },
+        {
+          "id": "catalog",
+          "name": "PostgreSQL catalog and job tables",
+          "role": "Stores asset generations, decisions, and durable jobs. Also stores derived fingerprints and suggestions in separate tables.",
+          "reason": "Transactions publish the new state and its work together. A unique pair key makes retries converge, and row locks coordinate publication with deletion.",
+          "tradeoff": "The catalog also carries queue and index writes. Keep claim transactions short, expire leases, and measure contention before splitting the queue."
+        },
+        {
+          "id": "image-hash",
+          "name": "SHA-256 and OpenCV PHash",
+          "role": "Provide a digest of original bytes and an eight-byte visual fingerprint of normalized pixels.",
+          "reason": "The digest groups byte-identical candidates. PHash allows similar images to be compared by the number of differing bits.",
+          "tradeoff": "A perceptual hash can miss heavy crops or rotations, and low distance can still pair distinct images. Tune and test against the product’s actual photo edits.",
+          "highlight": true
+        },
+        {
+          "id": "band-index",
+          "name": "PostgreSQL multicolumn B-tree indexes",
+          "role": "Look up digests by account and matching bands by account, hash version, band number, and band value.",
+          "reason": "Equality on the indexed dimensions finds each candidate bucket. Four band lookups cover every distance-at-most-three pair before full verification.",
+          "tradeoff": "Each image writes four derived band rows. Dense buckets can still return many IDs and require work over multiple pages.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Upload photos, get exact and near-duplicate suggestions from a private library, and confirm or dismiss each pair.",
+        "constraints": "Isolate accounts. Preserve originals and prior review choices. Keep upload completion responsive while matching runs asynchronously.",
+        "outOfScope": "Cross-account search, automatic file removal, and general semantic similarity such as finding every photo of the same landmark.",
+        "entities": "Photo asset, generation, S3 object version, fingerprint, band entry, match job, suggestion pair, review decision.",
+        "interfaces": [
+          {
+            "call": "POST /photos/uploads",
+            "purpose": "Allocate the asset and scoped upload URL."
+          },
+          {
+            "call": "POST /photos/{id}/complete",
+            "purpose": "Verify the object version and commit the fingerprint job."
+          },
+          {
+            "call": "GET /photos/{id}/duplicate-suggestions",
+            "purpose": "Return active suggestions and matching progress."
+          },
+          {
+            "call": "PUT /duplicate-suggestions/{id}/decision",
+            "purpose": "Confirm or dismiss the current pair."
+          }
+        ],
+        "baseline": "Trace one upload to a pinned object and catalog row. A worker stores the fingerprints, then a match job compares them with active same-account fingerprints. Store the candidate pair. When the user responds, persist their decision separately.",
+        "deepDives": [
+          {
+            "question": "How can you avoid scanning the full library for each new image?",
+            "response": "For a threshold of three differing bits, index four disjoint bands. Every qualifying hash must match at least one band, so fetch the union and verify the full distance. The coverage applies to the hash threshold. It can still miss visually related photos, and large buckets can make a query expensive."
+          },
+          {
+            "question": "What if a worker retries after the user deletes or replaces a photo?",
+            "response": "Pin the object version and key jobs by asset generation. Before publishing, check both active catalog rows in a transaction coordinated with updates and deletions. The same pair key absorbs a retry and the read path filters stale generations. Keep decisions out of the rebuildable suggestion table."
+          }
+        ],
+        "verify": "Compare candidate generation against a brute-force Hamming-distance scan. Measure quality with labeled copies, resizes, crops, and unrelated photos. Run a dense-bucket load test, retry both jobs for simultaneously uploaded matches, and delete one of the images before a delayed worker publishes."
+      }
     }
   },
   "systems": [
@@ -7238,63 +7422,119 @@
         "Explain what makes a finalized statement reproducible when events and retries arrive during close.",
         "Show how a late event is accounted for after a statement is finalized."
       ]
+    },
+    {
+      "id": "photo-duplicate-detection",
+      "title": "Design a photo duplicate detection service",
+      "topic": "Exact and near duplicates in a private photo library",
+      "tag": "Advanced",
+      "scenario": "A photo library receives exact copies and lightly edited versions of the same images. Design a service that accepts uploads, suggests possible duplicates within the same account, and remembers which suggestions the user confirms or dismisses.",
+      "guide": [
+        "Separate identical file bytes from visual similarity and define when a new upload is searchable.",
+        "Draw the path from upload to a suggestion. Identify the source of truth for the photo and the user’s decision.",
+        "Show how to narrow comparisons in a large library and explain what the similarity index can miss.",
+        "Walk through a retry, a deletion during matching, and a change in the hash function."
+      ]
     }
   ],
   "trend": {
-    "title": "Plan for agent sessions to expire while a task waits",
-    "intro": "The December 12 OpenAI Python and TypeScript SDK releases expose managed agent session expiration. The API measures it from the most recent session activity. A task waiting for a person or external system can outlive a session, so make that transition part of the workflow.",
+    "title": "Check that cancelled agent work stays cancelled after a restart",
+    "intro": "The December 13 Deep Agents Code release fixes a restart path that could resume an interrupted turn before handling a new prompt. The old server could shut down before it saved the interruption. If your agent saves unfinished work, decide what a restart may resume and test how cancellation affects that decision.",
     "points": [
       {
-        "title": "Give the application a durable task record",
-        "text": "Keep the task status, approved scope, artifact references, and confirmed external outcomes in your own store where your retention policy allows. Map the task to the current provider session. Persist checkpoints as work advances so a session expiry does not make you guess what already happened."
+        "title": "Persist the user’s intent",
+        "text": "Store the cancellation request with the task or turn ID so the next worker can see it. Treat a cancellation request as a request to stop further work. Track when cleanup finishes and keep any confirmed tool outcomes in the durable task record."
       },
       {
-        "title": "Handle the provider’s expiry and inactivity rules",
-        "text": "Set an inactivity window based on how long the work normally waits. Use the provider’s last activity time as a hint for the UI and reconcile against the recorded session state and expiry events. In this API, messages, turn activity, and some session updates reset the inactivity timer."
+        "title": "Give cleanup a bounded wait",
+        "text": "Let a retiring worker stop the turn and save its outcome before replacement. Use an explicit time limit. If the limit expires, leave the cancellation intent available to the next worker and reconcile any uncertain in-flight result before scheduling more work. Deep Agents Code’s five-second wait is a product choice."
       },
       {
-        "title": "Test continuation after the wait",
-        "text": "Let a staging session expire while a test task awaits input. When a user comes back, show that the old session ended. If the task can continue, start a fresh session using the permitted checkpoint and recheck any pending approval or external outcome. Verify that previously completed test actions are not submitted again. Test project configurations that lack expiration support too."
+        "title": "Test restart during useful work",
+        "text": "Run a turn with a mock tool that can pause. Cancel and restart while the tool is paused. Verify that the new worker sees the cancelled ID, can accept a fresh task, and schedules no new calls for the old turn. Also test cleanup exceeding the deadline and a tool result that arrives after cancellation."
       }
     ],
-    "sourceTitle": "OpenAI Python SDK · 3.68.0 release",
-    "sourceUrl": "https://github.com/openai/openai-python/releases/tag/v3.68.0",
-    "readingTitle": "OpenAI Agents API · Limit session retention",
-    "readingUrl": "https://developers.openai.com/api/docs/guides/agents-api/sessions/manage#limit-session-retention",
-    "readingSummary": "Describes the inactivity anchor, the configured timeout, and the actions that update last activity.",
+    "sourceTitle": "Deep Agents Code · 0.2.24 release",
+    "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code==0.2.24",
+    "readingTitle": "Deep Agents · Cancelled-turn restart fix",
+    "readingUrl": "https://github.com/langchain-ai/deepagents/pull/8425",
+    "readingSummary": "Explains why a restart could retry the prior turn and how the client bounds the wait for cleanup.",
     "sources": [
       {
-        "title": "OpenAI Python SDK 3.68.0 (December 12)",
-        "url": "https://github.com/openai/openai-python/releases/tag/v3.68.0",
-        "note": "Adds support for agent session expiration."
+        "title": "Deep Agents Code 0.2.24 (December 13)",
+        "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code==0.2.24",
+        "note": "Ships the restart fix and lists other client and runtime changes."
       },
       {
-        "title": "OpenAI TypeScript SDK 7.74.0 (December 12)",
-        "url": "https://github.com/openai/openai-node/releases/tag/v7.74.0",
-        "note": "Adds the same feature to the TypeScript client."
+        "title": "Deep Agents PR #8425 (December 13)",
+        "url": "https://github.com/langchain-ai/deepagents/pull/8425",
+        "note": "Documents the interrupted turn being retried and the five-second cleanup deadline."
       },
       {
-        "title": "OpenAI Agents API session management",
-        "url": "https://developers.openai.com/api/docs/guides/agents-api/sessions/manage#limit-session-retention",
-        "note": "Documents the inactivity clock and which operations reset it."
-      },
-      {
-        "title": "OpenAI Agents API Create session reference",
-        "url": "https://developers.openai.com/api/reference/resources/beta/subresources/agents/subresources/sessions/methods/create",
-        "note": "Documents the field and says to omit it when expiration is unavailable."
-      },
-      {
-        "title": "OpenAI Agents API events reference",
-        "url": "https://developers.openai.com/api/reference/typescript/resources/beta/subresources/agents",
-        "note": "Describes the session-expired event emitted before the stream closes."
+        "title": "AgentOS 2026.12.13 release",
+        "url": "https://github.com/use-agent-os/agent-os/releases/tag/v2026.12.13",
+        "note": "Documents a separate upgrade issue about which workspace data is kept. This update focuses on turn cancellation and worker replacement."
       }
     ],
-    "reviewSummary": "Reviewed the December 12 SDK releases and the session expiration contract. The feature makes an explicit inactivity policy available on supported configurations. The documentation establishes the timer and event behavior for this API. Application checkpoints, recovery of waiting work, and retention outside the provider still depend on the workflow.",
-    "reviewed": "2026-12-13",
-    "updated": "2026-12-13"
+    "reviewSummary": "Reviewed two December release lines and the restart change itself. The Deep Agents fix adds a concrete regression test to the prior guidance on session expiry. Its documented wait applies to this client. Durable cancellation and the status of external side effects depend on how your workflow and tools record state.",
+    "reviewed": "2026-12-14",
+    "updated": "2026-12-14"
   },
-  "featuredSystemId": "billing-usage-metering",
+  "featuredSystemId": "photo-duplicate-detection",
   "trendHistory": [
+    {
+      "title": "Plan for agent sessions to expire while a task waits",
+      "intro": "The December 12 OpenAI Python and TypeScript SDK releases expose managed agent session expiration. The API measures it from the most recent session activity. A task waiting for a person or external system can outlive a session, so make that transition part of the workflow.",
+      "points": [
+        {
+          "title": "Give the application a durable task record",
+          "text": "Keep the task status, approved scope, artifact references, and confirmed external outcomes in your own store where your retention policy allows. Map the task to the current provider session. Persist checkpoints as work advances so a session expiry does not make you guess what already happened."
+        },
+        {
+          "title": "Handle the provider’s expiry and inactivity rules",
+          "text": "Set an inactivity window based on how long the work normally waits. Use the provider’s last activity time as a hint for the UI and reconcile against the recorded session state and expiry events. In this API, messages, turn activity, and some session updates reset the inactivity timer."
+        },
+        {
+          "title": "Test continuation after the wait",
+          "text": "Let a staging session expire while a test task awaits input. When a user comes back, show that the old session ended. If the task can continue, start a fresh session using the permitted checkpoint and recheck any pending approval or external outcome. Verify that previously completed test actions are not submitted again. Test project configurations that lack expiration support too."
+        }
+      ],
+      "sourceTitle": "OpenAI Python SDK · 3.68.0 release",
+      "sourceUrl": "https://github.com/openai/openai-python/releases/tag/v3.68.0",
+      "readingTitle": "OpenAI Agents API · Limit session retention",
+      "readingUrl": "https://developers.openai.com/api/docs/guides/agents-api/sessions/manage#limit-session-retention",
+      "readingSummary": "Describes the inactivity anchor, the configured timeout, and the actions that update last activity.",
+      "sources": [
+        {
+          "title": "OpenAI Python SDK 3.68.0 (December 12)",
+          "url": "https://github.com/openai/openai-python/releases/tag/v3.68.0",
+          "note": "Adds support for agent session expiration."
+        },
+        {
+          "title": "OpenAI TypeScript SDK 7.74.0 (December 12)",
+          "url": "https://github.com/openai/openai-node/releases/tag/v7.74.0",
+          "note": "Adds the same feature to the TypeScript client."
+        },
+        {
+          "title": "OpenAI Agents API session management",
+          "url": "https://developers.openai.com/api/docs/guides/agents-api/sessions/manage#limit-session-retention",
+          "note": "Documents the inactivity clock and which operations reset it."
+        },
+        {
+          "title": "OpenAI Agents API Create session reference",
+          "url": "https://developers.openai.com/api/reference/resources/beta/subresources/agents/subresources/sessions/methods/create",
+          "note": "Documents the field and says to omit it when expiration is unavailable."
+        },
+        {
+          "title": "OpenAI Agents API events reference",
+          "url": "https://developers.openai.com/api/reference/typescript/resources/beta/subresources/agents",
+          "note": "Describes the session-expired event emitted before the stream closes."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 12 SDK releases and the session expiration contract. The feature makes an explicit inactivity policy available on supported configurations. The documentation establishes the timer and event behavior for this API. Application checkpoints, recovery of waiting work, and retention outside the provider still depend on the workflow.",
+      "reviewed": "2026-12-13",
+      "updated": "2026-12-13"
+    },
     {
       "title": "Require a finish signal before accepting streamed model output",
       "intro": "LangChain’s December 11 Fireworks release and December 12 OpenAI integration release enable finish-signal checks by default on supported endpoints. A connection can close after sending plausible text while the model response is still incomplete. Keep that partial output in a pending or interrupted state until the provider confirms how the response ended.",

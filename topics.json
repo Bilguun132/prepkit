@@ -6996,48 +6996,39 @@
     {
       "id": "fenwick-tree",
       "title": "Fenwick tree and dynamic prefix sums",
-      "subtitle": "Update a point and query a prefix in logarithmic time.",
-      "summary": "A Fenwick tree stores overlapping power-of-two blocks of an array. In its one-based internal representation, tree[i] covers lowbit(i)=i&−i elements ending at i. A prefix query jumps left with i-=lowbit(i); a point addition updates every covering block with i+=lowbit(i). This supports changing sums or frequency counts in O(log n) per operation.",
+      "subtitle": "Keep fast range sums even when individual values change.",
+      "summary": "Imagine keeping a running total for every prefix of a list. It is fast to read a sum, but changing the first value forces you to fix every total. A Fenwick tree, also called a binary indexed tree, keeps carefully chosen block totals so both changing one value and reading a sum take O(log n) time.",
       "principles": [
-        "Convert external zero-based positions to one-based internal indices; index zero is only a stopping sentinel, never an update position.",
-        "prefix(i) sums internal positions 1 through i. An external inclusive range [l,r] is prefix(r+1)−prefix(l).",
-        "For assignment, compute delta=new−old and add delta to all covering tree blocks; keep the old values separately.",
-        "A frequency tree can count values below a coordinate. Compress arbitrary values into sorted ranks while preserving equality.",
-        "Each operation visits O(log n) blocks using O(n) storage. The subtraction trick requires an invertible aggregate such as sum; this basic structure does not directly support arbitrary range minimum with arbitrary point replacements."
+        "Use one-based positions inside the tree. Convert a list index to a tree position by adding 1.",
+        "Each tree entry is the sum of a block ending at its position. The rightmost 1 bit in that position tells you the block size.",
+        "A prefix query takes a block and steps left by its size until it reaches 0. The blocks exactly cover the requested prefix.",
+        "An update adds the change in value to every block that contains the position. Step right by the current block size until you pass the list.",
+        "Use prefix(right + 1) − prefix(left) for an inclusive range with zero-based indices. Set prefix(0) to 0."
       ],
       "conceptFrames": {
         "items": [
-          1,
           2,
-          3,
+          1,
           4,
+          3,
           5,
-          6,
-          7,
-          8
+          2,
+          1,
+          6
         ],
         "frames": [
           {
-            "active": [
-              0,
-              1,
-              2,
-              3,
-              4,
-              5,
-              6,
-              7
-            ],
-            "caption": "Displayed numbers are internal indices. Node 6 covers [5,6], while node 4 covers [1,4].",
-            "state": "tree[i] covers [i−lowbit(i)+1,i]"
+            "active": [],
+            "state": "Starting list",
+            "caption": "The tiles show the original values at positions 1 to 8. The captions track changes to the saved block totals."
           },
           {
             "active": [
               4,
               5
             ],
-            "caption": "To query prefix 6, take tree[6], covering positions 5 and 6.",
-            "state": "6−lowbit(6)=6−2=4"
+            "state": "Take tree[6] = 7",
+            "caption": "The rightmost 1 in binary 110 has value 2. Take values at positions 5 and 6, then move left to 4."
           },
           {
             "active": [
@@ -7046,17 +7037,23 @@
               2,
               3
             ],
-            "caption": "Next take tree[4], covering 1 through 4, then stop at zero. The blocks are disjoint.",
-            "state": "prefix(6)=tree[6]+tree[4]"
+            "state": "Take tree[4] = 10. Prefix total = 17",
+            "caption": "The size-4 block covers positions 1 to 4. The next position is 0. The two blocks cover all six positions."
+          },
+          {
+            "active": [
+              4
+            ],
+            "state": "Edit position 5 from 5 to 8. tree[5] becomes 8",
+            "caption": "Add the difference of 3 to the one-value block. The next covering block ends at 5 + 1 = 6."
           },
           {
             "active": [
               4,
-              5,
-              7
+              5
             ],
-            "caption": "To add delta at position 5, update nodes 5,6,8: each stored block includes position 5.",
-            "state": "5→6→8→16 (stop beyond n=8)"
+            "state": "tree[6] becomes 10",
+            "caption": "The size-2 block includes the edited value. Add 3 and step to 6 + 2 = 8."
           },
           {
             "active": [
@@ -7069,8 +7066,20 @@
               6,
               7
             ],
-            "caption": "Queries decompose a prefix; updates repair its containing blocks. Neither scans all array elements.",
-            "state": "O(log n) per add or prefix query"
+            "state": "tree[8] becomes 27",
+            "caption": "The full block includes position 5. Add 3. The next jump reaches 16, past the list."
+          },
+          {
+            "active": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5
+            ],
+            "state": "Read prefix(6) again. 10 + 10 = 20",
+            "caption": "Use the updated block at 6 and the untouched block at 4."
           }
         ]
       },
@@ -7080,8 +7089,8 @@
           "number": 307,
           "url": "https://leetcode.com/problems/range-sum-query-mutable/",
           "difficulty": "Medium",
-          "prompt": "Support point assignments and inclusive range-sum queries on a changing array.",
-          "why": "Initialize a Fenwick tree from the array, retain the current values, and translate update(index,val) into add(index+1,val−old). Compute sumRange(l,r) as prefix(r+1)−prefix(l). Building by repeated adds takes O(n log n); each subsequent operation takes O(log n).",
+          "prompt": "Replace individual values in a list and answer questions about the sum between two indices, including both ends.",
+          "why": "Save the original values and their block totals. When a value changes, add the difference to its blocks. To read a range, take the total through its right end and subtract the total before its left end.",
           "visual": {
             "items": [
               1,
@@ -7091,26 +7100,33 @@
             "frames": [
               {
                 "active": [
-                  0,
-                  1,
                   2
                 ],
-                "caption": "Initial values are [1,3,5]. The one-based tree stores [1,4,5] at nodes 1–3.",
-                "state": "sumRange(0,2)=prefix(3)−prefix(0)=9"
+                "state": "First read: take tree[3] = 5",
+                "caption": "The tiles show the original list. Take the size-1 block ending at position 3."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Take tree[2] = 4. First result = 9",
+                "caption": "The size-2 block completes the prefix. The prefix to subtract is empty."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "Assign external index 1 the value 2. This is an addition of −1 at internal position 2.",
-                "state": "delta=2−3=−1"
+                "state": "Edit index 1. Delta = −1",
+                "caption": "Change the middle value from 3 to 2. The affected block ends at internal position 2."
               },
               {
                 "active": [
+                  0,
                   1
                 ],
-                "caption": "Update tree[2] from 4 to 3; the next ancestor is 4, outside this three-element tree.",
-                "state": "array=[1,2,5] · tree=[1,3,5]"
+                "state": "tree[2] = 3. Next block ending at 4 is outside the list",
+                "caption": "The block at 2 now totals 1 + 2. The rightmost block is unchanged."
               },
               {
                 "active": [
@@ -7118,10 +7134,24 @@
                   1,
                   2
                 ],
-                "caption": "prefix(3) takes tree[3]+tree[2], totaling 5+3.",
-                "state": "sumRange(0,2)=8"
+                "state": "Second result: 5 + 3 = 8",
+                "caption": "Read positions 3 and 2 again using the updated block totals."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "nums = [1, 3, 5]. Read sumRange(0, 2), change index 1 to 2, then read sumRange(0, 2) again.",
+            "output": "The first read returns 9. After the update, it returns 8.",
+            "steps": [
+              "Store totals for the three possible block endings. tree[1] is 1, tree[2] is 1 + 3 = 4, and tree[3] is 5.",
+              "Read sumRange(0, 2) as prefix(3) − prefix(0). Take tree[3] = 5, then tree[2] = 4. Stop at 0. The result is 9.",
+              "Index 1 is internal position 2. Compute delta = 2 − 3 = −1 and remember the new value. Add −1 at tree[2], making it 3. Its next enclosing block would end at 4, past the list.",
+              "Read the same range again. The block at 3 still gives 5 and the block at 2 now gives 3. The result is 8.",
+              "Quick check. What does sumRange(1, 2) return now? It is prefix(3) − prefix(1), or 8 − 1 = 7."
+            ],
+            "whyItWorks": "Every block containing the changed value receives the same delta once. Subtracting the total before the left bound leaves exactly the requested values.",
+            "cost": "Building with n individual adds takes O(n log n) time. Each update or range query takes O(log n) time. Keeping the values and their block totals takes O(n) space.",
+            "pitfall": "The operation replaces a value. Adding the new value to the tree would count the old contribution again. Apply new minus old."
           }
         },
         {
@@ -7129,51 +7159,72 @@
           "number": 1649,
           "url": "https://leetcode.com/problems/create-sorted-array-through-instructions/",
           "difficulty": "Hard",
-          "prompt": "Insert values in order and sum the smaller of the counts strictly below and strictly above each inserted value, modulo 1,000,000,007.",
-          "why": "Maintain frequencies by value or compressed rank. Before inserting x, less=prefix(rank−1) and greater=inserted_count−prefix(rank), excluding equals from both sides. Add min(less,greater), then increment x’s frequency.",
+          "prompt": "Insert values in order. At each step, count the previous values smaller than the new value and the previous values larger than it. Add the smaller count to the total cost.",
+          "why": "Give each distinct value a position in sorted order. Save the number of times each value has appeared. This turns counting the smaller and larger values into two prefix calculations.",
           "visual": {
             "items": [
               1,
               5,
-              6,
+              5,
+              3,
               2
             ],
             "frames": [
               {
+                "active": [],
+                "state": "Ranks: 1 → 1, 2 → 2, 3 → 3, 5 → 4",
+                "caption": "Ranking preserves order and gives both copies of 5 the same tree position."
+              },
+              {
                 "active": [
                   0
                 ],
-                "caption": "Insert 1 into an empty frequency tree. Both strict-side counts are zero.",
-                "state": "cost=0 · seen=1"
+                "state": "Insert 1. Smaller 0, larger 0. Cost 0",
+                "caption": "The tree starts empty. Increase the frequency of rank 1."
               },
               {
                 "active": [
-                  0,
                   1
                 ],
-                "caption": "For 5 there is one smaller and no greater value. Insert 5 after querying.",
-                "state": "cost += min(1,0)=0"
+                "state": "Insert 5. Smaller 1, larger 0. Cost 0",
+                "caption": "Only 1 is present. Increase the frequency of rank 4."
               },
               {
                 "active": [
-                  0,
-                  1,
                   2
                 ],
-                "caption": "For 6 there are two smaller and no greater values.",
-                "state": "cost += min(2,0)=0"
+                "state": "Insert another 5. Smaller 1, larger 0. Cost 0",
+                "caption": "The earlier 5 is equal. Increase rank 4 again after counting."
               },
               {
                 "active": [
-                  0,
-                  1,
-                  2,
                   3
                 ],
-                "caption": "For 2, only 1 is smaller while 5 and 6 are greater.",
-                "state": "cost += min(1,2)=1 · total=1"
+                "state": "Insert 3. Smaller 1, larger 2. Cost 1",
+                "caption": "Only 1 contributes to the smaller count. Both copies of 5 contribute to the larger count."
+              },
+              {
+                "active": [
+                  4
+                ],
+                "state": "Insert 2. Smaller 1, larger 3. Cost 1. Total 2",
+                "caption": "The earlier values above 2 are 3 and two copies of 5."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "instructions = [1, 5, 5, 3, 2].",
+            "output": "The total cost is 2. The insertion costs are [0, 0, 0, 1, 1].",
+            "steps": [
+              "For each insertion, count how many already inserted values are strictly smaller and how many are strictly larger. Pay the smaller count. The first insertion is free.",
+              "Map the distinct values [1, 2, 3, 5] to ranks 1 to 4 in that order. A rank is a value’s position in the sorted list of distinct values. Store how many times each rank has appeared in a Fenwick tree.",
+              "For the next value at rank r, prefix(r − 1) counts the strictly smaller values, and seen − prefix(r) counts the strictly larger ones. Count first, then add 1 at rank r. The first 1 and both 5s cost 0 because none has a strictly larger prior value.",
+              "At 3, the previous 1 is smaller and both 5s are larger. Pay min(1, 2) = 1 and record the 3. At 2, the previous 1 is smaller and 3, 5, and 5 are larger. Pay min(1, 3) = 1. Sum the costs and return the total modulo 1,000,000,007.",
+              "Quick check. What is the total for [5, 5, 5]? It is 0. Each previous value is equal to the next value, so each of the two strict counts is 0."
+            ],
+            "whyItWorks": "Rank preserves order and equality. The tree’s block sums count occurrences, so the prefix before a rank and the suffix after it give the exact two counts without moving any values.",
+            "cost": "Sorting up to n distinct values costs O(n log n). Each of the n instructions performs logarithmic queries and one update, so total time is O(n log n) and space is O(n).",
+            "pitfall": "Equal values belong to neither count. Use prefix(r − 1) for smaller and subtract prefix(r), which includes equals, to count larger."
           }
         },
         {
@@ -7181,50 +7232,138 @@
           "number": 1409,
           "url": "https://leetcode.com/problems/queries-on-a-permutation-with-key/",
           "difficulty": "Medium",
-          "prompt": "For each requested value, return its current zero-based position in the permutation and move it to the front.",
-          "why": "Reserve q empty positions before the initial m values. Store occupancy 1 for each value’s current position. Its current rank is prefix(position−1). Remove its old occupancy and place it in the next unused front slot. This avoids physically shifting the permutation and costs O((m+q) log(m+q)); a simple list also suffices for the original small constraints.",
+          "prompt": "Start with a list of numbers from 1 through m. For each requested number, report its current index counting from 0, then move it to the front.",
+          "why": "Give the list spare slots at the front. Count the occupied slots before the requested number to find its index. Then clear its old slot and fill the next spare slot without shifting the other numbers.",
           "visual": {
             "items": [
               1,
               2,
               3,
               4,
-              5
+              5,
+              6,
+              7,
+              8,
+              9
             ],
             "frames": [
               {
                 "active": [
-                  2
+                  4,
+                  5,
+                  6,
+                  7,
+                  8
                 ],
-                "caption": "With queries [3,1,2,1], reserve four front slots. Initial values occupy internal positions 5–9. Query 3 at position 7.",
-                "state": "prefix(6)=2 · output=[2]"
+                "state": "Occupied slots: 5, 6, 7, 8, 9",
+                "caption": "Tiles are numbered slots. Highlighted slots contain the five initial values in order. Slots 1 to 4 are spare."
+              },
+              {
+                "active": [
+                  4,
+                  5
+                ],
+                "state": "Query 3 at slot 7. Answer 2",
+                "caption": "Two occupied slots come before slot 7. Both are highlighted."
+              },
+              {
+                "active": [
+                  3,
+                  4,
+                  5,
+                  7,
+                  8
+                ],
+                "state": "Move 3 to slot 4. Order: [3, 1, 2, 4, 5]",
+                "caption": "Clear slot 7 and fill slot 4. Highlights show the occupied slots again."
+              },
+              {
+                "active": [
+                  2,
+                  3,
+                  5,
+                  7,
+                  8
+                ],
+                "state": "Query 1 at slot 5. Answer 1. Move it to slot 3",
+                "caption": "Only slot 4 comes before 5 in the previous frame. The order is now [1, 3, 2, 4, 5]."
+              },
+              {
+                "active": [
+                  1,
+                  2,
+                  3,
+                  7,
+                  8
+                ],
+                "state": "Query 2 at slot 6. Answer 2. Move it to slot 2",
+                "caption": "Slots 3 and 4 came before 6. The order is now [2, 1, 3, 4, 5]."
               },
               {
                 "active": [
                   0,
-                  2
+                  1,
+                  3,
+                  7,
+                  8
                 ],
-                "caption": "Move 3 to slot 4. Value 1 at slot 5 now has one occupied slot before it.",
-                "state": "query 1 → rank=1 · move it to slot 3"
-              },
-              {
-                "active": [
-                  1
-                ],
-                "caption": "Value 2 remains at slot 6. Slots 3 and 4 are occupied before it.",
-                "state": "query 2 → rank=2 · move it to slot 2"
-              },
-              {
-                "active": [
-                  0
-                ],
-                "caption": "Value 1 at slot 3 now follows only the occupied slot 2. Move it to slot 1.",
-                "state": "output=[2,1,2,1] · final order=[1,2,3,4,5]"
+                "state": "Query 1 at slot 3. Answer 1. Move it to slot 1",
+                "caption": "Only slot 2 came before 3. The final output is [2, 1, 2, 1]."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "m = 5 and queries = [3, 1, 2, 1]. Begin with the list [1, 2, 3, 4, 5]. Each query asks for the value’s current index starting from 0, then moves it to the front.",
+            "output": "[2, 1, 2, 1]",
+            "steps": [
+              "Reserve one empty slot per query, numbered 1 through 4, before the starting list. Place values 1 through 5 into slots 5 through 9. Keep a map from value to slot. Store a 1 for each occupied slot and 0 for each empty slot in the Fenwick tree.",
+              "For value 3, its slot is 7. There are two occupied slots before it, 5 and 6, so its index is 2. Remove the 1 at 7 and add a 1 in the nearest free front slot, 4. Remember where 3 moved.",
+              "For value 1, count one occupied slot before its slot 5. Record index 1 and move it to slot 3. For value 2 in slot 6, count occupied slots 3 and 4. Record index 2 and move it to slot 2.",
+              "For value 1 again, its current slot is 3. Only slot 2 before it is occupied, so record index 1. Move it to slot 1. The recorded sequence is [2, 1, 2, 1].",
+              "Quick check. If the first two queries are both for value 3, what does the second return? It returns 0 because 3 was moved before all the occupied slots on the first query."
+            ],
+            "whyItWorks": "Reading occupied slots from low to high reproduces the logical list. A prefix through slot − 1 counts exactly the values in front of the target. Removing one occupied slot and filling a slot before the others changes the target’s position while preserving everyone else’s order.",
+            "cost": "With m values and q queries, there are m + q slots. Repeated adds for initialization and logarithmic operations for each query take O((m + q) log(m + q)) time. The slots, tree, and position map take O(m + q) space.",
+            "pitfall": "The slot is a storage location, and empty slots do not count toward a list index. Read the prefix before moving the value, and update its saved slot."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Suppose your weekly expense log can be edited and you often need totals for a range of days. Scanning the range every time is slow. Saving the total through every day makes edits slow. A Fenwick tree saves one block total per position. Different block sizes let a query cover a long range with a few totals and let an edit repair only the totals it changes.",
+        "terms": [
+          {
+            "term": "Prefix",
+            "definition": "The first k entries of a list. prefix(6) adds the first six entries, and prefix(0) is the empty sum."
+          },
+          {
+            "term": "Block",
+            "definition": "Consecutive entries added together. The block ending at position 6 in the example has size 2 and covers positions 5 and 6."
+          },
+          {
+            "term": "One-based position",
+            "definition": "The tree counts positions from 1. List index 0 maps to tree position 1. Position 0 marks the end of a query."
+          },
+          {
+            "term": "Lowbit",
+            "definition": "The value of the rightmost 1 in the binary form of a positive position i, computed as i & -i in Python. For 6, binary 110, that value is 2. Powers of two have one 1, so lowbit(8) is 8."
+          },
+          {
+            "term": "Delta",
+            "definition": "The change you add to the saved totals, computed as new value minus old value. Replacing 5 with 8 adds a delta of 3."
+          }
+        ],
+        "steps": [
+          "Start with [2, 1, 4, 3, 5, 2, 1, 6]. At tree position i, save the sum of the last lowbit(i) values through i. At position 6 save 5 + 2 = 7. At position 4 save 2 + 1 + 4 + 3 = 10.",
+          "To total the first six values, take the block at 6, then subtract its size 2 to reach 4. Take the block at 4 and subtract its size 4 to stop at 0. Together the blocks cover positions 1 through 6 once, giving 7 + 10 = 17.",
+          "Change position 5 from 5 to 8. Its block has size 1. Add 3 there, then go to 5 + 1 = 6, whose size-2 block also contains position 5. Go next to 6 + 2 = 8, whose size-8 block covers the whole list. The next jump goes beyond the list. These are all the affected blocks.",
+          "Run prefix(6) again. Position 6 now holds 10 and position 4 still holds 10, so the answer is 20. For any inner range, subtract the prefix that comes before it. Keep the original values to compute each delta.",
+          "The query removes one 1 bit per jump. The update moves to an enclosing block of a larger size each time. Both make O(log n) jumps, and the tree uses O(n) extra space."
+        ],
+        "check": {
+          "question": "Before the edit, which entries does prefix(7) use and what do they total?",
+          "answer": "It takes tree[7] = 1, then tree[6] = 7, then tree[4] = 10. The next position is 0. The three disjoint blocks total 18."
+        }
+      }
     },
     {
       "id": "sweep-line-events",
@@ -7734,5 +7873,5 @@
       }
     }
   ],
-  "featuredTopicId": "merge-sort-counting"
+  "featuredTopicId": "fenwick-tree"
 }
