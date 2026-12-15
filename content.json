@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-14T08:06:46+08:00",
+  "lastUpdated": "2026-12-15T08:05:20+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -6675,7 +6675,7 @@
             },
             {
               "name": "Pair scorer",
-            "detail": "Verifies exact candidates and checks full-hash distance for visual candidates.",
+              "detail": "Verifies exact candidates and checks full-hash distance for visual candidates.",
               "stackIds": [
                 "image-hash",
                 "catalog"
@@ -6784,6 +6784,175 @@
           }
         ],
         "verify": "Compare candidate generation against a brute-force Hamming-distance scan. Measure quality with labeled copies, resizes, crops, and unrelated photos. Run a dense-bucket load test, retry both jobs for simultaneously uploaded matches, and delete one of the images before a delayed worker publishes."
+      }
+    },
+    "bulk-csv-catalog-import": {
+      "intro": "Stage a complete catalog revision outside the shopper read path. Validate it before an operator can publish it with a single pointer change.",
+      "sections": [
+        {
+          "title": "Scope the replacement and the user experience",
+          "body": "An authorized operator uploads one UTF-8 CSV with a fixed header, checks the validation result and preview, then explicitly publishes it. Each row identifies a product by SKU and supplies fields such as name and price. A full replacement makes omitted products disappear from the new catalog, so preview shows additions, removals, and changes against the starting revision. Any invalid or duplicate SKU blocks publication. Shoppers continue to read the active revision while validation runs. Assume files can reach 2 GB, so stream records and batch database writes without making the operator wait on one HTTP request."
+        },
+        {
+          "title": "Pin the input and process records in bounded batches",
+          "body": "Allocate an import ID, reserve an unpublished revision, and record the current active revision as the expected base. Give the client scoped S3 multipart upload URLs. On completion, validate the real size and ownership, pin the stored object version, and create a durable validation job in the PostgreSQL transaction that records the upload. Workers stream the pinned bytes. Parse CSV quoting and escaped quotes with a streaming parser. A quoted description can contain line breaks, so the parser decides where a logical record ends. Limit record size and field count. A malformed record with no reliable end fails the import."
+        },
+        {
+          "title": "Resume, validate, and make the preview reproducible",
+          "body": "After a batch, persist normalized records, row-numbered diagnostics, and the next byte offset and logical record number together in a database transaction. Record the byte offset just after a complete record and reuse the known header and parser settings on restart. Use a renewable lease generation and an expected checkpoint to prevent an expired worker from committing stale batches. If the transaction fails, retry from the old checkpoint. If it commits, a retry starts from the new one. Detect duplicate SKUs across batches with a unique key within the revision and count any duplicate as a validation error. At end of file, freeze the rows, validate import-wide rules, and build a preview against the recorded base. Store diagnostics in paged rows keyed by import and logical record number. Expose stage, counts, and actionable errors through the import API."
+        },
+        {
+          "title": "Publish only the revision the operator reviewed",
+          "body": "Use a short database transaction to verify the requested revision is ready and belongs to this catalog. Update active_revision only where it still equals the expected base, and persist a publication receipt under a stable request ID in the same transaction. If no pointer row changes, return a conflict and require a fresh preview against the new base. A lost success response is recoverable with the same request ID. Shopper queries resolve the active revision and read rows by that revision. Paginated reads pin the revision in the cursor so a publish during browsing does not mix old and new rows. Retain old revisions at least through the cursor lifetime. The active revision pointer and product rows define the live catalog. Progress counts, previews, and diagnostics support the workflow."
+        },
+        {
+          "title": "Test failures and measure the cost of complete revisions",
+          "body": "Use a file whose quoted description spans a physical line break near a batch edge. Kill the parser before and after committing a checkpoint and compare the resulting product rows and diagnostics with an uninterrupted import. Race two publish calls based on the same revision and repeat the winning request after dropping its response. Keep reading across both calls and confirm each cursor sees exactly one revision. Track validation throughput, queue delay, activation latency, and storage used by retained revisions. Keep a bounded retention window and delete abandoned upload parts and revisions only after they can no longer be used."
+        }
+      ],
+      "board": [
+        {
+          "title": "Upload the file and validate a draft",
+          "steps": [
+            {
+              "name": "Catalog operator",
+              "detail": "Starts an import and uploads the file as individually retryable parts.",
+              "stackIds": [
+                "s3-source"
+              ]
+            },
+            {
+              "name": "Import API",
+              "detail": "Records the uploaded S3 version and enqueues validation.",
+              "stackIds": [
+                "s3-source",
+                "revision-store"
+              ]
+            },
+            {
+              "name": "Validation worker",
+              "detail": "Streams CSV records into unpublished product rows and captures errors.",
+              "stackIds": [
+                "s3-source",
+                "revision-store"
+              ]
+            },
+            {
+              "name": "Preview API",
+              "detail": "Shows the ready draft’s changes against its starting revision.",
+              "stackIds": [
+                "revision-store"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Publish a checked revision and serve it",
+          "steps": [
+            {
+              "name": "Catalog operator",
+              "detail": "Reviews the preview and requests publication."
+            },
+            {
+              "name": "Publish API",
+              "detail": "Switches the active pointer only if the reviewed base still matches.",
+              "stackIds": [
+                "revision-store"
+              ]
+            },
+            {
+              "name": "Shopper catalog API",
+              "detail": "Reads product rows by active revision and pins the version in its cursor.",
+              "stackIds": [
+                "revision-store"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Resume after a worker crash",
+          "steps": [
+            {
+              "name": "Job table",
+              "detail": "Gives the retry a new lease generation and the last committed checkpoint.",
+              "stackIds": [
+                "revision-store"
+              ]
+            },
+            {
+              "name": "Validation worker",
+              "detail": "Reads the pinned version starting at the next complete-record byte offset.",
+              "stackIds": [
+                "s3-source"
+              ]
+            },
+            {
+              "name": "Revision store",
+              "detail": "Commits a batch only for the current lease and expected checkpoint.",
+              "stackIds": [
+                "revision-store"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "s3-source",
+          "name": "Amazon S3 multipart uploads with Versioning",
+          "role": "Holds the uploaded input and lets validators read the pinned object version.",
+          "reason": "The client can retry individual failed parts, and a completed object version gives each retry the same bytes. A byte-range read resumes after the last committed record.",
+          "tradeoff": "Incomplete parts and retained versions incur storage cost. Expiration must allow enough time for in-flight imports and any promised retry window.",
+          "highlight": true
+        },
+        {
+          "id": "revision-store",
+          "name": "PostgreSQL revision and import tables",
+          "role": "Stores product versions, the active pointer, job checkpoints, diagnostics, and publication receipts.",
+          "reason": "A transaction commits rows and a checkpoint together. A conditional pointer update detects a competing publication. A unique key enforces one row per SKU in a revision.",
+          "tradeoff": "Full versions use extra storage, and imports compete with readers for database resources. Use small transactions, bounded retention, and worker limits.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Upload a full CSV catalog, validate and preview it, publish a ready revision, and serve shopper reads.",
+        "constraints": "Files can reach 2 GB. Operators see row errors. Shopper reads see a complete revision and publication requires a valid draft and a current preview.",
+        "outOfScope": "Partial updates, external search and cache propagation, and transforming arbitrary spreadsheet formats.",
+        "entities": "Catalog, active revision, product row keyed by revision and SKU, upload object version, import job, record checkpoint, row diagnostic, publication receipt.",
+        "interfaces": [
+          {
+            "call": "POST /catalogs/{id}/imports",
+            "purpose": "Reserve a draft and return the scoped upload instructions."
+          },
+          {
+            "call": "POST /imports/{id}/complete",
+            "purpose": "Verify the completed object version and start validation."
+          },
+          {
+            "call": "GET /imports/{id}",
+            "purpose": "Return progress, a preview when ready, and a cursor for diagnostics."
+          },
+          {
+            "call": "POST /imports/{id}/publish",
+            "purpose": "Activate the reviewed revision using its expected base and a stable request ID."
+          },
+          {
+            "call": "GET /catalogs/{id}/products?cursor=",
+            "purpose": "Read products from one catalog revision across pages."
+          }
+        ],
+        "baseline": "Start with one streaming worker per import. It reads a pinned object into unpublished rows and saves progress per batch. Once validated, the operator switches the catalog pointer. Shopper reads resolve the pointer to a complete set of rows.",
+        "deepDives": [
+          {
+            "question": "How does a worker resume without skipping or duplicating records?",
+            "response": "Save the next complete record’s byte offset and logical number with the batch data in a transaction. Quote-aware parsing matters because a new line can appear inside a record. Use the same file version and parser settings on retry, and require a live lease generation and the expected checkpoint before writing. Batches bound how much work a retry repeats."
+          },
+          {
+            "question": "How does publishing stay atomic when operators compete?",
+            "response": "Build each revision off the read path. Update the active pointer only if it still matches the previewed base, and save the receipt atomically. A second publisher sees a conflict and must review against the new base. The pointer switch is short, at the cost of holding multiple full versions."
+          }
+        ],
+        "verify": "Import a fixture with multiline fields and duplicate SKUs. Crash before and after batch commits, race two publishes from one base, retry a lost success response, and verify that paginated reads never mix revisions."
       }
     }
   },
@@ -7435,53 +7604,119 @@
         "Show how to narrow comparisons in a large library and explain what the similarity index can miss.",
         "Walk through a retry, a deletion during matching, and a change in the hash function."
       ]
+    },
+    {
+      "id": "bulk-csv-catalog-import",
+      "title": "Design a bulk CSV catalog import service",
+      "topic": "Resumable validation and atomic publication of a catalog revision",
+      "tag": "Advanced",
+      "scenario": "A retailer replaces its product catalog by uploading a CSV file. Operators need progress, row-level errors, and a preview before publishing. Shoppers must see one complete catalog revision at a time, including when a large import fails halfway through.",
+      "guide": [
+        "Clarify whether the file is a full replacement and what happens when a row fails validation.",
+        "Trace the upload, validation, and publication as separate steps. Explain which state shoppers can read.",
+        "Show how a worker can safely resume from a CSV record boundary after crashing.",
+        "Explain what happens when two operators try to publish from the same starting revision."
+      ]
     }
   ],
   "trend": {
-    "title": "Check that cancelled agent work stays cancelled after a restart",
-    "intro": "The December 13 Deep Agents Code release fixes a restart path that could resume an interrupted turn before handling a new prompt. The old server could shut down before it saved the interruption. If your agent saves unfinished work, decide what a restart may resume and test how cancellation affects that decision.",
+    "title": "Reject stale settings writes across agent interfaces",
+    "intro": "A December 14 Hermes Agent canary added a cross-process configuration lock and an expected-version check for configuration updates. The stable notes describe the same change. A CLI and a desktop window can both start from the same settings revision. If one saves first, the other can overwrite it unless the store checks which revision the edit was based on.",
     "points": [
       {
-        "title": "Persist the user’s intent",
-        "text": "Store the cancellation request with the task or turn ID so the next worker can see it. Treat a cancellation request as a request to stop further work. Track when cleanup finishes and keep any confirmed tool outcomes in the durable task record."
+        "title": "Check the version inside the write",
+        "text": "Return a revision with editable settings. Make a writer submit the fields it intends to change plus the revision it read. At the store, compare that revision and apply the change atomically. This is compare-and-set. A cross-process lock can serialize the check and write on a shared local store when all writers use it. Across hosts, put the check in the authoritative database or API."
       },
       {
-        "title": "Give cleanup a bounded wait",
-        "text": "Let a retiring worker stop the turn and save its outcome before replacement. Use an explicit time limit. If the limit expires, leave the cancellation intent available to the next worker and reconcile any uncertain in-flight result before scheduling more work. Deep Agents Code’s five-second wait is a product choice."
+        "title": "Surface conflicts before retrying",
+        "text": "When a save is stale, fetch the latest settings and show the difference. Reapply your intended fields automatically only when the application can tell they still mean the same thing against the new settings. For example, two edits to the same default model should prompt a choice. Keep the working configuration available while the conflict is resolved."
       },
       {
-        "title": "Test restart during useful work",
-        "text": "Run a turn with a mock tool that can pause. Cancel and restart while the tool is paused. Verify that the new worker sees the cancelled ID, can accept a fresh task, and schedules no new calls for the old turn. Also test cleanup exceeding the deadline and a tool result that arrives after cancellation."
+        "title": "Test two clients against one revision",
+        "text": "Have test clients read the same revision. Save from one and submit a conflicting change from the other. Assert the stale write fails and the first setting is still present. Repeat with disjoint changes, reload and reapply them under the explicit merge policy, and verify the final combination. Check that each UI and CLI write path supplies a revision."
       }
     ],
-    "sourceTitle": "Deep Agents Code · 0.2.24 release",
-    "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code==0.2.24",
-    "readingTitle": "Deep Agents · Cancelled-turn restart fix",
-    "readingUrl": "https://github.com/langchain-ai/deepagents/pull/8425",
-    "readingSummary": "Explains why a restart could retry the prior turn and how the client bounds the wait for cleanup.",
+    "sourceTitle": "Hermes Agent · December 14 canary",
+    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261214T070524Z-v1.0.3",
+    "readingTitle": "Hermes Agent · Expected-version configuration writes",
+    "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/7e31e4c0",
+    "readingSummary": "Shows the configuration lock, the stale-version check, and a test that preserves a newer value when a stale client tries to write.",
     "sources": [
       {
-        "title": "Deep Agents Code 0.2.24 (December 13)",
-        "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code==0.2.24",
-        "note": "Ships the restart fix and lists other client and runtime changes."
+        "title": "Hermes Agent December 14 canary",
+        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261214T070524Z-v1.0.3",
+        "note": "Lists the cross-process lock and expected-version check for the configuration store."
       },
       {
-        "title": "Deep Agents PR #8425 (December 13)",
-        "url": "https://github.com/langchain-ai/deepagents/pull/8425",
-        "note": "Documents the interrupted turn being retried and the five-second cleanup deadline."
+        "title": "Hermes configuration store change and tests",
+        "url": "https://github.com/NousResearch/hermes-agent/commit/7e31e4c0",
+        "note": "Shows how use of an expected revision rejects stale writes on this path."
       },
       {
-        "title": "AgentOS 2026.12.13 release",
-        "url": "https://github.com/use-agent-os/agent-os/releases/tag/v2026.12.13",
-        "note": "Documents a separate upgrade issue about which workspace data is kept. This update focuses on turn cancellation and worker replacement."
+        "title": "Hermes Agent 1.0.4 release",
+        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.4",
+        "note": "Includes the cross-process lock and compare-and-set change in the stable release summary."
+      },
+      {
+        "title": "Kubernetes API concepts · Updates to existing resources",
+        "url": "https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources",
+        "note": "Documents resourceVersion and the conflict that a stale update receives from the API."
+      },
+      {
+        "title": "Gemini CLI December 14 nightly",
+        "url": "https://github.com/google-gemini/gemini-cli/releases/tag/v0.75.0-nightly.20261214.g1ae374fd5",
+        "note": "The release covers a shell parser correction. It did not change the settings recommendation."
       }
     ],
-    "reviewSummary": "Reviewed two December release lines and the restart change itself. The Deep Agents fix adds a concrete regression test to the prior guidance on session expiry. Its documented wait applies to this client. Durable cancellation and the status of external side effects depend on how your workflow and tools record state.",
-    "reviewed": "2026-12-14",
-    "updated": "2026-12-14"
+    "reviewSummary": "Reviewed December 14 Hermes and Gemini CLI releases, the Hermes implementation tests, and the Kubernetes revision contract. The Hermes change supports a new test for lost settings updates across clients. Effectiveness depends on which writers use the same store and supply a version. The source does not establish that every setting or third-party writer uses this path.",
+    "reviewed": "2026-12-15",
+    "updated": "2026-12-15"
   },
-  "featuredSystemId": "photo-duplicate-detection",
+  "featuredSystemId": "bulk-csv-catalog-import",
   "trendHistory": [
+    {
+      "title": "Check that cancelled agent work stays cancelled after a restart",
+      "intro": "The December 13 Deep Agents Code release fixes a restart path that could resume an interrupted turn before handling a new prompt. The old server could shut down before it saved the interruption. If your agent saves unfinished work, decide what a restart may resume and test how cancellation affects that decision.",
+      "points": [
+        {
+          "title": "Persist the user’s intent",
+          "text": "Store the cancellation request with the task or turn ID so the next worker can see it. Treat a cancellation request as a request to stop further work. Track when cleanup finishes and keep any confirmed tool outcomes in the durable task record."
+        },
+        {
+          "title": "Give cleanup a bounded wait",
+          "text": "Let a retiring worker stop the turn and save its outcome before replacement. Use an explicit time limit. If the limit expires, leave the cancellation intent available to the next worker and reconcile any uncertain in-flight result before scheduling more work. Deep Agents Code’s five-second wait is a product choice."
+        },
+        {
+          "title": "Test restart during useful work",
+          "text": "Run a turn with a mock tool that can pause. Cancel and restart while the tool is paused. Verify that the new worker sees the cancelled ID, can accept a fresh task, and schedules no new calls for the old turn. Also test cleanup exceeding the deadline and a tool result that arrives after cancellation."
+        }
+      ],
+      "sourceTitle": "Deep Agents Code · 0.2.24 release",
+      "sourceUrl": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code==0.2.24",
+      "readingTitle": "Deep Agents · Cancelled-turn restart fix",
+      "readingUrl": "https://github.com/langchain-ai/deepagents/pull/8425",
+      "readingSummary": "Explains why a restart could retry the prior turn and how the client bounds the wait for cleanup.",
+      "sources": [
+        {
+          "title": "Deep Agents Code 0.2.24 (December 13)",
+          "url": "https://github.com/langchain-ai/deepagents/releases/tag/deepagents-code==0.2.24",
+          "note": "Ships the restart fix and lists other client and runtime changes."
+        },
+        {
+          "title": "Deep Agents PR #8425 (December 13)",
+          "url": "https://github.com/langchain-ai/deepagents/pull/8425",
+          "note": "Documents the interrupted turn being retried and the five-second cleanup deadline."
+        },
+        {
+          "title": "AgentOS 2026.12.13 release",
+          "url": "https://github.com/use-agent-os/agent-os/releases/tag/v2026.12.13",
+          "note": "Documents a separate upgrade issue about which workspace data is kept. This update focuses on turn cancellation and worker replacement."
+        }
+      ],
+      "reviewSummary": "Reviewed two December release lines and the restart change itself. The Deep Agents fix adds a concrete regression test to the prior guidance on session expiry. Its documented wait applies to this client. Durable cancellation and the status of external side effects depend on how your workflow and tools record state.",
+      "reviewed": "2026-12-14",
+      "updated": "2026-12-14"
+    },
     {
       "title": "Plan for agent sessions to expire while a task waits",
       "intro": "The December 12 OpenAI Python and TypeScript SDK releases expose managed agent session expiration. The API measures it from the most recent session activity. A task waiting for a person or external system can outlive a session, so make that transition part of the workflow.",

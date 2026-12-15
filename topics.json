@@ -7368,14 +7368,13 @@
     {
       "id": "sweep-line-events",
       "title": "Sweep line and boundary events",
-      "subtitle": "Process changes at boundaries instead of revisiting every interval.",
-      "summary": "A sweep line turns intervals into start and end events, sorts the event coordinates, and maintains the state between consecutive boundaries. Additive state needs only net deltas; an active maximum needs a heap or ordered multiset. Group events at the same coordinate before reporting the new state so touching intervals are handled consistently.",
+      "subtitle": "Turn each interval into two changes and process them in order.",
+      "summary": "When tracking passengers, bookings, or building heights, the answer changes at a start or an end. A sweep line processes those coordinates in order, remembers what is active, and skips gaps where nothing changes.",
       "principles": [
-        "Choose interval semantics first: [l,r) stops at r, while an inclusive integer range [l,r] can be represented by removal at r+1.",
-        "For sums or occupancy, add weight at the start and subtract it at the end; a running total reconstructs the active load.",
-        "Group all events at a coordinate before evaluating the state immediately to its right; avoid spurious intermediate changes.",
-        "For a skyline, track active heights with multiplicities or a heap with expiry. Removing one building must not remove another building of the same height.",
-        "With sparse coordinates, sort O(n) boundaries for O(n log n) processing. A dense bounded coordinate range may use a difference array and a linear scan."
+        "Decide whether an interval includes its end. A ride between stops stops contributing at the drop-off. A booking through flight 5 still contributes at flight 5.",
+        "For a running sum, record +weight where the contribution begins and −weight where it stops. Apply every change at a coordinate before reading the new total.",
+        "When the coordinates form a small, dense integer range, store changes in an array. When coordinates are far apart, sort the used boundaries only.",
+        "For a maximum, remember the active values and their expiry times. A running sum can track total weight. The skyline needs the tallest active building instead."
       ],
       "conceptFrames": {
         "items": [
@@ -7386,42 +7385,37 @@
         ],
         "frames": [
           {
+            "active": [],
+            "state": "Two trips: [1, 5) with 2 and [3, 7) with 3",
+            "caption": "The tiles are the boundary stops. Start with an empty bus."
+          },
+          {
             "active": [
               0
             ],
-            "caption": "Two half-open weighted intervals are [1,5) with weight 2 and [3,7) with weight 3. Only the four boundaries change the load.",
-            "state": "events: (1,+2),(3,+3),(5,−2),(7,−3)"
+            "state": "Stop 1: 0 + 2 = 2",
+            "caption": "Two board. Occupancy stays at 2 on the stretch from 1 up to 3."
           },
           {
             "active": [
-              0,
               1
             ],
-            "caption": "At coordinate 1 the load becomes 2 and remains 2 until coordinate 3.",
-            "state": "load on [1,3)=2"
+            "state": "Stop 3: 2 + 3 = 5",
+            "caption": "Three board before the first group leaves. This is the peak."
           },
           {
             "active": [
-              1,
               2
             ],
-            "caption": "At coordinate 3 add 3; the intervals now overlap.",
-            "state": "load on [3,5)=5"
-          },
-          {
-            "active": [
-              2,
-              3
-            ],
-            "caption": "At coordinate 5 remove 2, leaving only the second interval.",
-            "state": "load on [5,7)=3"
+            "state": "Stop 5: 5 − 2 = 3",
+            "caption": "Two leave. The second group remains for the stretch up to stop 7."
           },
           {
             "active": [
               3
             ],
-            "caption": "At coordinate 7 remove 3. The sweep is complete without inspecting interior coordinates.",
-            "state": "load after 7=0 · peak=5"
+            "state": "Stop 7: 3 − 3 = 0. Peak = 5",
+            "caption": "The last group leaves. The bus is empty again."
           }
         ]
       },
@@ -7431,45 +7425,56 @@
           "number": 1094,
           "url": "https://leetcode.com/problems/car-pooling/",
           "difficulty": "Medium",
-          "prompt": "Decide whether a vehicle can serve every trip without exceeding its capacity, dropping passengers before picking up new ones at the same location.",
-          "why": "Create +passengers at pickup and −passengers at dropoff. Aggregate deltas by location, sweep in ascending order, and reject if the resulting occupancy exceeds capacity. Half-open trips allow seats freed at a stop to be reused there.",
+          "prompt": "Check whether a car can pick up and drop off every group without ever having more passengers than seats.",
+          "why": "Turn every trip into a pickup and a drop-off. At each stop, combine all changes there before you check the number of people in the car.",
           "visual": {
             "items": [
               1,
               3,
-              5,
-              7
+              5
             ],
             "frames": [
+              {
+                "active": [],
+                "state": "Changes: +2 at 1, −2 and +3 at 3, −3 at 5",
+                "caption": "The tiles show stops. Capacity is 3 and the starting occupancy is 0."
+              },
               {
                 "active": [
                   0
                 ],
-                "caption": "Trips [2,1,5] and [3,3,7] begin with two passengers at location 1.",
-                "state": "capacity=4 · occupancy=2"
+                "state": "Stop 1: 0 + 2 = 2",
+                "caption": "The first group boards. One seat is still free."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "At location 3, three more passengers board.",
-                "state": "occupancy=5 > 4 · return false"
+                "state": "Stop 3: 2 − 2 + 3 = 3",
+                "caption": "The first group frees its seats. The next group uses all three seats."
               },
               {
                 "active": [
                   2
                 ],
-                "caption": "For capacity 5, the same trips are possible. Two passengers leave at location 5.",
-                "state": "occupancy=3"
-              },
-              {
-                "active": [
-                  3
-                ],
-                "caption": "The final three leave at location 7. Aggregating a drop and pickup at one stop avoids a false overflow.",
-                "state": "capacity 5 → true"
+                "state": "Stop 5: 3 − 3 = 0. Result true",
+                "caption": "The second group leaves. Every stretch was within capacity."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "trips = [[2, 1, 3], [3, 3, 5]], capacity = 3. A trip lists [passengers, pickup, drop-off].",
+            "output": "true. The occupied seats on the two stretches are 2 and 3.",
+            "steps": [
+              "The first trip creates +2 at stop 1 and −2 at stop 3. The second trip creates +3 at stop 3 and −3 at stop 5.",
+              "Start with occupancy 0. At stop 1 two board, so occupancy becomes 2.",
+              "At stop 3 the first group leaves and three board. Apply −2 + 3 = +1 to change occupancy from 2 to 3. That fits.",
+              "At stop 5 subtract 3 and finish empty. Every stretch fit within capacity.",
+              "Quick check. What if capacity were 2? Stop 1 still fits, but the stretch after stop 3 needs 3 seats, so return false."
+            ],
+            "whyItWorks": "A group occupies seats from its pickup to its drop-off. After combining all changes at a stop, the occupancy is exactly the number of riders on the next stretch. It cannot change again before the next stop.",
+            "cost": "For n trips, sorting boundary events takes O(n log n) time and O(n) space. The scan takes O(n) time. With small integer stops, an array can avoid sorting.",
+            "pitfall": "Applying pickups before drop-offs at the same stop can create a temporary count that never occurs. Combine them or process drop-offs first."
           }
         },
         {
@@ -7477,42 +7482,58 @@
           "number": 1109,
           "url": "https://leetcode.com/problems/corporate-flight-bookings/",
           "difficulty": "Medium",
-          "prompt": "Return the total reserved seats on each flight after bookings that add seats across inclusive flight-number ranges.",
-          "why": "For a booking [first,last,seats], add seats at first and subtract at last+1. Prefix-sum the differences for flights 1 through n. This performs every range addition in constant time, then reconstructs the final totals in O(n+bookings) time.",
+          "prompt": "Each booking adds seats to every flight in a range, including the last flight. Find the final seat count for each flight.",
+          "why": "Record where each group of reserved seats starts and where it stops. Scan those changes once to reconstruct every flight’s total.",
           "visual": {
             "items": [
               1,
               2,
               3,
               4,
-              5
+              5,
+              6
             ],
             "frames": [
               {
                 "active": [
                   0,
-                  1
-                ],
-                "caption": "Booking [1,2,10] contributes +10 at flight 1 and −10 at flight 3.",
-                "state": "diff at flights 1–5=[10,0,−10,0,0]"
-              },
-              {
-                "active": [
-                  1,
                   2
                 ],
-                "caption": "Booking [2,3,20] contributes +20 at flight 2 and −20 at flight 4.",
-                "state": "diff=[10,20,−10,−20,0]"
+                "state": "Booking [1, 2, 10]: +10 at 1, −10 at 3",
+                "caption": "The tiles show flight numbers and spare position 6. This booking includes flight 2."
               },
               {
                 "active": [
                   1,
+                  3
+                ],
+                "state": "Booking [2, 3, 20]: +20 at 2, −20 at 4",
+                "caption": "These changes overlap the first booking on flight 2."
+              },
+              {
+                "active": [
+                  1,
+                  5
+                ],
+                "state": "Booking [2, 5, 25]: +25 at 2, −25 at 6",
+                "caption": "Position 6 records the end beyond the last requested flight."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Scan flights 1 and 2: 0 + 10 = 10, then 10 + 45 = 55",
+                "caption": "The two bookings beginning at flight 2 contribute 20 + 25 at that boundary."
+              },
+              {
+                "active": [
                   2,
                   3,
                   4
                 ],
-                "caption": "Booking [2,5,25] adds 25 at flight 2; its removal is at sentinel flight 6.",
-                "state": "diff=[10,45,−10,−20,0] · diff[6]=−25"
+                "state": "Scan flights 3 through 5: 45, 25, 25",
+                "caption": "Apply −10, then −20, then 0. Spare position 6 stays out of the answer."
               },
               {
                 "active": [
@@ -7522,10 +7543,24 @@
                   3,
                   4
                 ],
-                "caption": "Prefix-sum only the real flights, excluding the sentinel.",
-                "state": "answer=[10,55,45,25,25]"
+                "state": "Result [10, 55, 45, 25, 25]",
+                "caption": "The running totals give the reserved seats on the five flights."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "bookings = [[1, 2, 10], [2, 3, 20], [2, 5, 25]], n = 5. Each booking is [first, last, seats].",
+            "output": "[10, 55, 45, 25, 25]",
+            "steps": [
+              "Reserve one array entry for each flight and a spare entry at 6. Start the changes at zero.",
+              "For 10 seats on flights 1 and 2, add 10 at flight 1 and subtract 10 at flight 3. Flight 3 is the first one without this booking.",
+              "For 20 seats from 2 through 3, add 20 at 2 and subtract 20 at 4. For 25 seats from 2 through 5, add 25 at 2 and subtract 25 at the spare entry 6.",
+              "Scan the changes at flights 1 through 5, which are [10, 45, −10, −20, 0]. Start at zero and keep adding. The running totals are 10, 55, 45, 25, and 25.",
+              "Quick check. To reserve 7 seats only on flight 4, where do the two changes go? Add 7 at 4 and subtract 7 at 5. Only flight 4 gets those seats."
+            ],
+            "whyItWorks": "A booking’s positive change contributes to every running total from its first flight. Its negative change cancels it starting on the first flight outside the booking. Adding changes from multiple bookings combines their seat counts.",
+            "cost": "For b bookings and n flights, two edits per booking and one scan take O(b + n) time. The changes array takes O(n) space.",
+            "pitfall": "Subtracting at last instead of last + 1 would remove the seats one flight too early. Provide space for the subtraction just beyond the last flight."
           }
         },
         {
@@ -7533,14 +7568,16 @@
           "number": 218,
           "url": "https://leetcode.com/problems/the-skyline-problem/",
           "difficulty": "Hard",
-          "prompt": "Return the key points where the maximum active building height changes.",
-          "why": "Sweep all unique starts and ends. At x, push buildings starting there into a max-heap of (height,end), then pop top entries with end≤x until the top is live. The heap top is the visible height, or zero. Emit one point only when this height changes. Expired buried entries can wait until they reach the top.",
+          "prompt": "Given buildings with left edges, right edges, and heights, return the points where the visible outline changes height.",
+          "why": "Sweep the building edges. Keep the tallest building accessible in a max-heap, a collection that lets you peek at the largest entry. At each edge, drop expired entries from the top until the tallest remaining one is still active.",
           "visual": {
             "items": [
               2,
               3,
+              5,
               7,
               9,
+              10,
               12
             ],
             "frames": [
@@ -7548,35 +7585,105 @@
                 "active": [
                   0
                 ],
-                "caption": "Buildings are [2,9,10], [3,7,15], [5,12,12]. At x=2 the active maximum is 10.",
-                "state": "emit [2,10]"
+                "state": "x = 2. Outline rises to 10. Emit [2, 10]",
+                "caption": "The tiles show edge coordinates. The building of height 10 is active through the stretch before x = 9."
               },
               {
                 "active": [
                   1
                 ],
-                "caption": "At x=3, height 15 hides height 10. The building starting at 5 has height 12 and changes no visible height.",
-                "state": "emit [3,15] · no point at 5"
+                "state": "x = 3. Outline rises to 15. Emit [3, 15]",
+                "caption": "The first height-15 building covers the shorter one."
               },
               {
                 "active": [
                   2
                 ],
-                "caption": "At x=7, the height-15 building expires, exposing height 12.",
-                "state": "emit [7,12]"
+                "state": "x = 5. Outline stays at 15",
+                "caption": "The height-12 building starts but stays hidden."
               },
               {
                 "active": [
-                  3,
+                  3
+                ],
+                "state": "x = 7. Outline stays at 15",
+                "caption": "One height-15 building ends, and another starts. The outline has no gap."
+              },
+              {
+                "active": [
                   4
                 ],
-                "caption": "At x=9 height 10 expires while hidden; at x=12 the last building ends.",
-                "state": "no point at 9 · emit [12,0]"
+                "state": "x = 9. Outline stays at 15",
+                "caption": "The height-10 building ends below the maximum. Its expired entry can wait below the heap top."
+              },
+              {
+                "active": [
+                  5
+                ],
+                "state": "x = 10. Outline drops to 12. Emit [10, 12]",
+                "caption": "The last height-15 building expires. Height 12 is the live maximum."
+              },
+              {
+                "active": [
+                  6
+                ],
+                "state": "x = 12. Outline drops to 0. Emit [12, 0]",
+                "caption": "Remove the remaining expired buildings to finish the outline."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "buildings = [[2, 9, 10], [3, 7, 15], [5, 12, 12], [7, 10, 15]]. A building is [left, right, height].",
+            "output": "[[2, 10], [3, 15], [10, 12], [12, 0]]",
+            "steps": [
+              "Visit all unique coordinates where a building begins or ends. At each coordinate, add the new buildings to a max-heap keyed by height. Each heap entry also records its right edge. Remove the top whenever its right edge is at or before the current coordinate. Repeat until the top is live or the heap is empty.",
+              "At x = 2, height 10 appears. Record [2, 10]. At x = 3, height 15 appears and covers it. Record [3, 15]. At x = 5, the new height 12 is hidden under 15.",
+              "At x = 7, one height-15 building ends and another begins. After applying both edges, height 15 is still visible. At x = 9, the height-10 building ends under taller buildings, so the visible height still holds.",
+              "At x = 10, the newest height-15 building ends. Remove expired entries from the top to reveal height 12, so record [10, 12]. At x = 12, that building also ends. After removing any remaining expired entries, record [12, 0].",
+              "Quick check. What points do two height-4 buildings on [1, 3) and [3, 5) produce? [[1, 4], [5, 0]]. At x = 3 one replaces the other and the outline stays at 4."
+            ],
+            "whyItWorks": "Between edges the set of active buildings is constant. At an edge, removing expired heap tops leaves a live maximum, even if some expired shorter buildings remain buried. Each building has its own right edge, so equal heights can overlap or replace each other safely.",
+            "cost": "Sorting at most 2n edges and adding and removing each of n buildings at most once cost O(n log n) time in total. The edge list and heap take O(n) space.",
+            "pitfall": "Check the final height once per coordinate. Reporting a height after each start or end can add a false point at a shared edge. Keep each building’s own end rather than removing an entire height."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Picture a bus route marked on a map. Its passenger count stays the same between stops, however far apart the stops are. Write down the number of people getting on and off at each stop. Then visit those stops in order and update the count. That ordered pass is the sweep.",
+        "terms": [
+          {
+            "term": "Boundary event",
+            "definition": "A start or end that changes what is active. For a running sum, an event records a coordinate and an amount to add or subtract."
+          },
+          {
+            "term": "Half-open interval [a, b)",
+            "definition": "The start a belongs to the interval and the end b does not. A passenger is on the route from the pickup through the stretch immediately before the drop-off."
+          },
+          {
+            "term": "Inclusive integer interval [a, b]",
+            "definition": "Both integer endpoints belong to the range. To record changes, add at a and remove at b + 1, the first integer outside the range."
+          },
+          {
+            "term": "Running total",
+            "definition": "The sum so far. Each boundary changes the previous total, and that new total holds until the next boundary."
+          },
+          {
+            "term": "Difference array",
+            "definition": "An array that stores each position’s change from the previous position. Adding up those changes reconstructs the actual totals."
+          }
+        ],
+        "steps": [
+          "Two groups ride on [1, 5) and [3, 7), carrying 2 and 3 passengers. Before stop 1 the bus is empty. Write +2 at 1, +3 at 3, −2 at 5, and −3 at 7.",
+          "At stop 1 add 2, giving occupancy 2. At stop 3 add 3, giving 5. The count stays at 5 between stops 3 and 5 because no trip starts or ends there.",
+          "At stop 5 subtract 2, leaving 3. At stop 7 subtract 3, leaving 0. The peak was 5. The four changes captured everything that could affect it.",
+          "If several events share a stop, apply them together before checking occupancy. If 2 people get off and 3 board, the change is +1. Checking after boarding but before the drop-off can create a false capacity violation.",
+          "For n intervals, sorting at most 2n events takes O(n log n) time and storing them takes O(n) space. The sweep after sorting is linear. If every coordinate falls into a small range of k positions, an array of changes avoids sorting and takes O(n + k) time and O(k) space."
+        ],
+        "check": {
+          "question": "There are 4 passengers just before stop 10. At stop 10, 2 get off and 3 get on. Would a 5-seat bus go over capacity at this stop?",
+          "answer": "No. The net change is −2 + 3 = 1, giving 5 passengers on the next stretch. Checking the pickup by itself would incorrectly report 7."
+        }
+      }
     },
     {
       "id": "tree-dynamic-programming",
@@ -7873,5 +7980,5 @@
       }
     }
   ],
-  "featuredTopicId": "fenwick-tree"
+  "featuredTopicId": "sweep-line-events"
 }
