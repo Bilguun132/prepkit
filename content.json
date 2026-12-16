@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-15T08:05:20+08:00",
+  "lastUpdated": "2026-12-16T08:02:07+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -6954,6 +6954,164 @@
         ],
         "verify": "Import a fixture with multiline fields and duplicate SKUs. Crash before and after batch commits, race two publishes from one base, retry a lost success response, and verify that paginated reads never mix revisions."
       }
+    },
+    "multi-region-profile-service": {
+      "intro": "Keep a single authoritative writer. Let users carry a minimum profile revision so a nearby replica can serve them when it has caught up.",
+      "sections": [
+        {
+          "title": "Agree on two read contracts",
+          "body": "An owner can edit an existing profile and read it from a signed-in session. After a save, subsequent owner reads in that session must return at least the saved revision. Keep the same floor for newer revisions the owner has already viewed. Public visitors can read permitted fields from a nearby replica while it meets the freshness policy. Scope v1 to small profile edits and reads. Global active-active writes, account deletion, and media uploads are separate problems."
+        },
+        {
+          "title": "Commit edits and issue a revision",
+          "body": "Start with a PostgreSQL writer in one home region and read replicas in other regions. A profile row holds its ID, fields, and a revision. Each accepted edit increments that profile’s revision in the same transaction as the field change. The client sends the revision it edited and a stable request ID. Try a conditional update on that revision and save a request fingerprint and receipt with the committed result. For an edit or retry, lock the profile row, then look up the receipt before checking the expected revision. A duplicate request returns that receipt. Reuse with different input returns a conflict, and a new edit based on a stale profile requires a reload. Return success only after commit, with the revision and an integrity-protected token that carries it. Bind the token to the owner’s session and profile."
+        },
+        {
+          "title": "Read nearby when the replica can meet the floor",
+          "body": "On initial owner read or token renewal, read the writer and return a fresh token. In later requests the client sends the token for the greatest revision it has seen. A regional API verifies the token and reads the local replica. It can return a row whose revision is at least the token floor, issuing a token for that row’s revision. If the row is absent, the replica cannot be reached, or the revision is below the floor, fetch from the writer within the request deadline. Apply the same revision check before returning the writer result. If a suitable read fails, return a retryable unavailable state. Keep the last successful display and ignore late responses older than the revision shown. Mark authenticated reads private and keep their responses out of shared caches."
+        },
+        {
+          "title": "Separate public staleness from owner correctness",
+          "body": "Public reads can tolerate a short delay. Establish a measurable freshness target and monitor a heartbeat transaction written at the primary and observed at each replica. When the heartbeat is too old or absent, route public traffic to a sufficiently current replica or to the writer if it has spare capacity. Shed excess load during a wider outage. The heartbeat is a routing signal. The owner guarantee comes from checking the exact row revision, which also catches lag when the region’s overall health appears normal."
+        },
+        {
+          "title": "Handle availability-zone and regional failures",
+          "body": "Use RDS Multi-AZ for the authoritative PostgreSQL instance, with a synchronous standby in another availability zone of the same region. Reconnect to the writer endpoint after failover and retry ambiguous writes with the same request ID. Cross-region read replicas replicate asynchronously and may lack committed revisions. During a writer-region outage, pause writes. Owner reads with a valid token can still use a replica that meets the floor. Reads without an eligible source report that they are temporarily unavailable. Add regional write recovery only once the design defines acceptable data loss and prevents the old and new writers from accepting concurrent updates."
+        }
+      ],
+      "board": [
+        {
+          "title": "Edit a profile and return its revision",
+          "steps": [
+            {
+              "name": "Signed-in client",
+              "detail": "Sends the profile edit, the expected revision, and a stable request ID."
+            },
+            {
+              "name": "Regional profile API",
+              "detail": "Checks ownership and forwards the edit to the home region."
+            },
+            {
+              "name": "Authoritative PostgreSQL writer",
+              "detail": "Commits the fields, next revision, and idempotency receipt together.",
+              "stackIds": [
+                "writer"
+              ]
+            },
+            {
+              "name": "Signed-in client",
+              "detail": "Stores the returned revision as the minimum for subsequent reads."
+            }
+          ]
+        },
+        {
+          "title": "Read the owner’s profile in another region",
+          "steps": [
+            {
+              "name": "Signed-in client",
+              "detail": "Sends its minimum revision token with the read."
+            },
+            {
+              "name": "Regional profile API",
+              "detail": "Verifies the token and checks the replica row’s revision.",
+              "stackIds": [
+                "replica"
+              ]
+            },
+            {
+              "name": "Local PostgreSQL replica",
+              "detail": "Serves the profile if its row meets the minimum revision.",
+              "stackIds": [
+                "replica"
+              ]
+            },
+            {
+              "name": "Authoritative PostgreSQL writer",
+              "detail": "Handles the fallback if the local row is missing or too old.",
+              "stackIds": [
+                "writer"
+              ]
+            },
+            {
+              "name": "Regional profile API",
+              "detail": "Returns a qualifying row or a retryable unavailable response."
+            }
+          ]
+        },
+        {
+          "title": "Recover an edit with an uncertain response",
+          "steps": [
+            {
+              "name": "Signed-in client",
+              "detail": "Retries the identical edit with the same request ID."
+            },
+            {
+              "name": "Profile API",
+              "detail": "Reconnects to the writer endpoint when a failover interrupted the call.",
+              "stackIds": [
+                "writer"
+              ]
+            },
+            {
+              "name": "Authoritative PostgreSQL writer",
+              "detail": "Returns the committed receipt or attempts the conditional write once.",
+              "stackIds": [
+                "writer"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "writer",
+          "name": "Amazon RDS for PostgreSQL Multi-AZ DB instance",
+          "role": "Authoritative profile rows and mutation receipts in the writer region.",
+          "reason": "A transaction makes the version increment and receipt visible together. RDS maintains a synchronous standby in another availability zone of the same region.",
+          "tradeoff": "Remote edits pay cross-region latency. Failover briefly interrupts connections, and Multi-AZ does not cover losing the entire writer region.",
+          "highlight": true
+        },
+        {
+          "id": "replica",
+          "name": "RDS for PostgreSQL cross-region read replicas",
+          "role": "Read-only copies for regional owner and public reads.",
+          "reason": "Asynchronous replication makes nearby reads possible without waiting for distant replicas on every edit. The row revision lets the API verify whether a local result qualifies.",
+          "tradeoff": "A lagging replica can miss a committed revision. During high lag, writer fallback raises latency and load, so reserve capacity and limit fallback attempts.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Edit an existing profile, serve the owner’s view across regions, and serve public views with a freshness target.",
+        "constraints": "One writer region. The owner’s signed-in session must read at least its latest observed revision. Public readers can tolerate replication lag within the agreed freshness policy.",
+        "outOfScope": "Active-active editing, cross-device session synchronization, account deletion, and media storage.",
+        "entities": "Profile ID, editable and public fields, profile revision, mutation request ID and receipt, owner minimum-revision token.",
+        "interfaces": [
+          {
+            "call": "PATCH /me/profile",
+            "purpose": "Edit using an expected revision and idempotency key. Return the committed revision."
+          },
+          {
+            "call": "GET /me/profile",
+            "purpose": "Read the owner’s profile using a minimum-revision token when one is available."
+          },
+          {
+            "call": "GET /profiles/{id}",
+            "purpose": "Read allowed public fields under the public freshness policy."
+          }
+        ],
+        "baseline": "Commit an edit at the writer and return its revision. When the owner switches regions, the local API checks its replica row against the client’s floor. If it is behind, fall back to the writer or return a retryable unavailable response.",
+        "deepDives": [
+          {
+            "question": "What happens when a user saves revision 8 and lands in a region that still shows 7?",
+            "response": "The save returns revision 8 in a signed token. The local lookup rejects revision 7 for this session and asks the writer for a qualifying row. Once the replica has 8 or later it can answer locally. Bound writer fallback and keep displaying the last successful result during a timeout."
+          },
+          {
+            "question": "Can you promote a cross-region replica on a writer outage and keep accepting edits?",
+            "response": "A cross-region replica might lack acknowledged commits. Promoting it without an explicit recovery policy can lose data and let two writers accept edits. This baseline pauses writes, continues qualifying reads, and reports temporary unavailability when it cannot meet the owner’s revision floor."
+          }
+        ],
+        "verify": "Delay cross-region replication, save revision 8, and move the session to a replica at 7. Verify that a read returns at least 8 or a retryable error. Drop a save response just after commit, retry it, and verify only one revision increment. Repeat while the writer is unavailable and with late responses arriving out of order."
+      }
     }
   },
   "systems": [
@@ -7617,63 +7775,124 @@
         "Show how a worker can safely resume from a CSV record boundary after crashing.",
         "Explain what happens when two operators try to publish from the same starting revision."
       ]
+    },
+    {
+      "id": "multi-region-profile-service",
+      "title": "Design a multi-region profile service",
+      "topic": "Read-your-writes across regions with asynchronous replicas",
+      "tag": "Advanced",
+      "scenario": "Users edit their profile and view it from different regions. Public profile views should usually be served nearby. After seeing a successful save, a signed-in user should never see their own profile revert to an older revision as they switch regions.",
+      "guide": [
+        "Define the freshness guarantee for the profile owner and the policy for public reads.",
+        "Trace a profile edit from the client to the authoritative store and back with a revision.",
+        "Show how another region decides whether its local row is fresh enough.",
+        "Explain what happens when replication lags, the writer is unreachable, or a save response is lost."
+      ]
     }
   ],
   "trend": {
-    "title": "Reject stale settings writes across agent interfaces",
-    "intro": "A December 14 Hermes Agent canary added a cross-process configuration lock and an expected-version check for configuration updates. The stable notes describe the same change. A CLI and a desktop window can both start from the same settings revision. If one saves first, the other can overwrite it unless the store checks which revision the edit was based on.",
+    "title": "Report the reason an agent turn failed after retries",
+    "intro": "The December 15 Hermes Agent canary adds a structured provider failure reason to its turn-end hook. The final record can distinguish a rate limit, a billing problem, or another provider failure once the turn stops. Keep this outcome separate from the errors of individual attempts so a recovered turn counts as a success.",
     "points": [
       {
-        "title": "Check the version inside the write",
-        "text": "Return a revision with editable settings. Make a writer submit the fields it intends to change plus the revision it read. At the store, compare that revision and apply the change atomically. This is compare-and-set. A cross-process lock can serialize the check and write on a shared local store when all writers use it. Across hosts, put the check in the authoritative database or API."
+        "title": "Record a stable failure category",
+        "text": "Keep the final turn outcome and a short provider failure category. Attach the retry verdict and a reset time when the provider supplies one. Keep attempt events for diagnosis. Classify interruptions and local failures separately from provider failures, and give unknown codes an explicit category."
       },
       {
-        "title": "Surface conflicts before retrying",
-        "text": "When a save is stale, fetch the latest settings and show the difference. Reapply your intended fields automatically only when the application can tell they still mean the same thing against the new settings. For example, two edits to the same default model should prompt a choice. Keep the working configuration available while the conflict is resolved."
+        "title": "Use the category to choose the next action",
+        "text": "For a temporary limit, show the wait or schedule a bounded retry if the workflow can safely resume. Escalate a spending or billing limit to the operator who can change it. OpenAI documents several distinct causes under HTTP 429, so consult the provider’s structured error details before suggesting a fix. Before repeating a turn that ran tools, check which external results already committed."
       },
       {
-        "title": "Test two clients against one revision",
-        "text": "Have test clients read the same revision. Save from one and submit a conflicting change from the other. Assert the stale write fails and the first setting is still present. Repeat with disjoint changes, reload and reapply them under the explicit merge policy, and verify the final combination. Check that each UI and CLI write path supplies a revision."
+        "title": "Test final outcomes with a stubbed provider",
+        "text": "Simulate a rate limit followed by success, repeated throttling through the retry deadline, and a billing limit. Check that the first is counted as success with an attempt error, and that the others show different final reasons. Cancel a turn during its retry wait and verify it is recorded as interrupted. Use stable categories for metrics and keep raw provider messages out of metric labels."
       }
     ],
-    "sourceTitle": "Hermes Agent · December 14 canary",
-    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261214T070524Z-v1.0.3",
-    "readingTitle": "Hermes Agent · Expected-version configuration writes",
-    "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/7e31e4c0",
-    "readingSummary": "Shows the configuration lock, the stale-version check, and a test that preserves a newer value when a stale client tries to write.",
+    "sourceTitle": "Hermes Agent · December 15 canary",
+    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261215T065603Z-v1.0.4",
+    "readingTitle": "Hermes Agent · Provider failure fields at turn end",
+    "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/c8cca096",
+    "readingSummary": "Shows the failure fields provided when a turn ends after provider errors, and when recovered and interrupted turns leave those fields empty.",
     "sources": [
       {
-        "title": "Hermes Agent December 14 canary",
-        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261214T070524Z-v1.0.3",
-        "note": "Lists the cross-process lock and expected-version check for the configuration store."
+        "title": "Hermes Agent December 15 canary",
+        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261215T065603Z-v1.0.4",
+        "note": "Lists the new provider failure category on the turn-end hook."
       },
       {
-        "title": "Hermes configuration store change and tests",
-        "url": "https://github.com/NousResearch/hermes-agent/commit/7e31e4c0",
-        "note": "Shows how use of an expected revision rejects stale writes on this path."
+        "title": "Hermes turn-end hook implementation and tests",
+        "url": "https://github.com/NousResearch/hermes-agent/commit/c8cca096",
+        "note": "Defines the category, retry verdict, reset time, and final-route attempt count and tests how the fields are emitted."
       },
       {
-        "title": "Hermes Agent 1.0.4 release",
-        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.4",
-        "note": "Includes the cross-process lock and compare-and-set change in the stable release summary."
+        "title": "OpenAI API error codes",
+        "url": "https://developers.openai.com/api/docs/guides/error-codes",
+        "note": "Documents rate-limit and spend-limit cases that can share the same HTTP status."
       },
       {
-        "title": "Kubernetes API concepts · Updates to existing resources",
-        "url": "https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources",
-        "note": "Documents resourceVersion and the conflict that a stale update receives from the API."
-      },
-      {
-        "title": "Gemini CLI December 14 nightly",
-        "url": "https://github.com/google-gemini/gemini-cli/releases/tag/v0.75.0-nightly.20261214.g1ae374fd5",
-        "note": "The release covers a shell parser correction. It did not change the settings recommendation."
+        "title": "OpenTelemetry error attributes",
+        "url": "https://opentelemetry.io/docs/specs/semconv/registry/attributes/error/",
+        "note": "Recommends predictable error types with a small, bounded number of values."
       }
     ],
-    "reviewSummary": "Reviewed December 14 Hermes and Gemini CLI releases, the Hermes implementation tests, and the Kubernetes revision contract. The Hermes change supports a new test for lost settings updates across clients. Effectiveness depends on which writers use the same store and supply a version. The source does not establish that every setting or third-party writer uses this path.",
-    "reviewed": "2026-12-15",
-    "updated": "2026-12-15"
+    "reviewSummary": "Reviewed the December 15 Hermes canary and its implementation, alongside the provider error reference and telemetry conventions. This adds turn-level failure reporting to the earlier advice on streams and cancellation. The Hermes fields are specific to this canary path. Each integration still needs to check which errors reach its terminal event and what a retry can safely repeat.",
+    "reviewed": "2026-12-16",
+    "updated": "2026-12-16"
   },
-  "featuredSystemId": "bulk-csv-catalog-import",
+  "featuredSystemId": "multi-region-profile-service",
   "trendHistory": [
+    {
+      "title": "Reject stale settings writes across agent interfaces",
+      "intro": "A December 14 Hermes Agent canary added a cross-process configuration lock and an expected-version check for configuration updates. The stable notes describe the same change. A CLI and a desktop window can both start from the same settings revision. If one saves first, the other can overwrite it unless the store checks which revision the edit was based on.",
+      "points": [
+        {
+          "title": "Check the version inside the write",
+          "text": "Return a revision with editable settings. Make a writer submit the fields it intends to change plus the revision it read. At the store, compare that revision and apply the change atomically. This is compare-and-set. A cross-process lock can serialize the check and write on a shared local store when all writers use it. Across hosts, put the check in the authoritative database or API."
+        },
+        {
+          "title": "Surface conflicts before retrying",
+          "text": "When a save is stale, fetch the latest settings and show the difference. Reapply your intended fields automatically only when the application can tell they still mean the same thing against the new settings. For example, two edits to the same default model should prompt a choice. Keep the working configuration available while the conflict is resolved."
+        },
+        {
+          "title": "Test two clients against one revision",
+          "text": "Have test clients read the same revision. Save from one and submit a conflicting change from the other. Assert the stale write fails and the first setting is still present. Repeat with disjoint changes, reload and reapply them under the explicit merge policy, and verify the final combination. Check that each UI and CLI write path supplies a revision."
+        }
+      ],
+      "sourceTitle": "Hermes Agent · December 14 canary",
+      "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261214T070524Z-v1.0.3",
+      "readingTitle": "Hermes Agent · Expected-version configuration writes",
+      "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/7e31e4c0",
+      "readingSummary": "Shows the configuration lock, the stale-version check, and a test that preserves a newer value when a stale client tries to write.",
+      "sources": [
+        {
+          "title": "Hermes Agent December 14 canary",
+          "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261214T070524Z-v1.0.3",
+          "note": "Lists the cross-process lock and expected-version check for the configuration store."
+        },
+        {
+          "title": "Hermes configuration store change and tests",
+          "url": "https://github.com/NousResearch/hermes-agent/commit/7e31e4c0",
+          "note": "Shows how use of an expected revision rejects stale writes on this path."
+        },
+        {
+          "title": "Hermes Agent 1.0.4 release",
+          "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.4",
+          "note": "Includes the cross-process lock and compare-and-set change in the stable release summary."
+        },
+        {
+          "title": "Kubernetes API concepts · Updates to existing resources",
+          "url": "https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources",
+          "note": "Documents resourceVersion and the conflict that a stale update receives from the API."
+        },
+        {
+          "title": "Gemini CLI December 14 nightly",
+          "url": "https://github.com/google-gemini/gemini-cli/releases/tag/v0.75.0-nightly.20261214.g1ae374fd5",
+          "note": "The release covers a shell parser correction. It did not change the settings recommendation."
+        }
+      ],
+      "reviewSummary": "Reviewed December 14 Hermes and Gemini CLI releases, the Hermes implementation tests, and the Kubernetes revision contract. The Hermes change supports a new test for lost settings updates across clients. Effectiveness depends on which writers use the same store and supply a version. The source does not establish that every setting or third-party writer uses this path.",
+      "reviewed": "2026-12-15",
+      "updated": "2026-12-15"
+    },
     {
       "title": "Check that cancelled agent work stays cancelled after a restart",
       "intro": "The December 13 Deep Agents Code release fixes a restart path that could resume an interrupted turn before handling a new prompt. The old server could shut down before it saved the interruption. If your agent saves unfinished work, decide what a restart may resume and test how cancellation affects that decision.",

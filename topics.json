@@ -5064,14 +5064,13 @@
     {
       "id": "topological-sort",
       "title": "Topological sort",
-      "subtitle": "Order dependent tasks by repeatedly removing work with no prerequisites.",
-      "summary": "A topological ordering places every directed edge u → v with u before v. Kahn’s algorithm tracks each node’s incoming-edge count, queues the nodes with zero prerequisites, and reduces the count of their dependents as it processes them. If fewer than all nodes are processed, a cycle prevents a valid ordering.",
+      "subtitle": "Find an order that puts every prerequisite before the task that needs it.",
+      "summary": "A task can start once all of its prerequisites are done. Keep a list of ready tasks and a count of unfinished prerequisites for each waiting task. Each task you finish can unlock more work. This is Kahn’s algorithm for topological sorting.",
       "principles": [
-        "Model each prerequisite as a directed edge from prerequisite to dependent task.",
-        "Initialize indegree from incoming edges and enqueue every zero-indegree node.",
-        "When removing a node, decrement each neighbor’s indegree and enqueue it exactly when that count reaches zero.",
-        "A valid order contains every node; if the processed count is smaller, the graph has a cycle.",
-        "Adjacency lists make the algorithm O(V + E) in time and space."
+        "Draw each arrow from a prerequisite to the task it unlocks. The task at the arrowhead receives one incoming edge.",
+        "Start with every task whose incoming-edge count is zero, including tasks with no connections.",
+        "When you finish a ready task, subtract one from the count of each task its arrows point to. Add a task to the ready queue when its count first reaches zero.",
+        "If the queue empties while tasks remain in a graph of tasks only, some tasks are stuck in a cycle. A task can also be blocked downstream of that cycle."
       ],
       "conceptFrames": {
         "items": [
@@ -5088,40 +5087,47 @@
               2,
               3
             ],
-            "caption": "A and B are prerequisites for C, and C is a prerequisite for D. Count each incoming edge.",
-            "state": "indegree = [0, 0, 2, 1] · edges A→C, B→C, C→D"
+            "state": "A → C, B → C, C → D. Counts [0, 0, 2, 1]",
+            "caption": "The tiles show the four tasks. Count the arrows pointing into each task."
           },
           {
             "active": [
               0,
               1
             ],
-            "caption": "Only A and B have no unmet prerequisites, so both can begin the ordering.",
-            "state": "ready queue = [A, B] · order = []"
+            "state": "Queue [A, B]. Order []",
+            "caption": "Only A and B have no prerequisites. Either can be selected first."
           },
           {
             "active": [
               0,
               2
             ],
-            "caption": "Remove A. C still has one prerequisite, so it is not ready yet.",
-            "state": "order = [A] · indegree(C) = 1"
+            "state": "Take A. C needs 1 more. Queue [B]",
+            "caption": "Cross A off C’s checklist. C still waits for B."
           },
           {
             "active": [
               1,
               2
             ],
-            "caption": "Remove B. C now has no remaining prerequisites and joins the queue.",
-            "state": "order = [A, B] · ready queue = [C]"
+            "state": "Take B. C needs 0 more. Queue [C]",
+            "caption": "C has both prerequisites now, so it is ready."
           },
           {
             "active": [
               2,
               3
             ],
-            "caption": "Removing C unlocks D. Processing every node proves the graph is acyclic.",
-            "state": "order = [A, B, C, D] · O(V + E)"
+            "state": "Take C. D needs 0 more. Queue [D]",
+            "caption": "C was D’s only prerequisite."
+          },
+          {
+            "active": [
+              3
+            ],
+            "state": "Take D. Order [A, B, C, D]",
+            "caption": "All four tasks appear in the answer, with every arrow pointing from an earlier task to a later one."
           }
         ]
       },
@@ -5131,14 +5137,14 @@
           "difficulty": "Medium",
           "number": 207,
           "url": "https://leetcode.com/problems/course-schedule/",
-          "prompt": "Decide whether all courses can be completed given prerequisite pairs.",
-          "why": "Build prerequisite edges and run Kahn’s algorithm. If the processed node count equals the number of courses, no prerequisite cycle blocks completion.",
+          "prompt": "Check whether you can complete every course while taking each prerequisite before the course that needs it.",
+          "why": "Process courses with no remaining prerequisites and see which courses they unlock. If the ready queue empties early, a cycle prevents you from finishing.",
           "visual": {
             "items": [
-              "0",
-              "1",
-              "2",
-              "3"
+              0,
+              1,
+              2,
+              3
             ],
             "frames": [
               {
@@ -5148,26 +5154,55 @@
                   2,
                   3
                 ],
-                "caption": "Prerequisites 0→1, 1→2, and 2→1 leave 1 and 2 in a cycle.",
-                "state": "indegree = [0, 2, 1, 0]"
+                "state": "Edges 0 → 1, 1 → 2, 2 → 1. Counts [0, 2, 1, 0]",
+                "caption": "The first number in each input pair is the dependent course."
               },
               {
                 "active": [
                   0,
                   3
                 ],
-                "caption": "Courses 0 and 3 are initially available; processing them cannot unlock the cycle.",
-                "state": "processed = 2 of 4"
+                "state": "Ready queue [0, 3]",
+                "caption": "Both 0 and 3 have no prerequisites. Course 3 has no edges."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Take 0. Course 1 needs 1 more",
+                "caption": "Course 1 still waits for 2. The queue holds only 3."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "Take 3. Two courses completed",
+                "caption": "Course 3 unlocks nothing. The queue is empty."
               },
               {
                 "active": [
                   1,
                   2
                 ],
-                "caption": "The queue is empty while two courses remain, so those courses cannot be completed.",
-                "state": "processed < courses · return false"
+                "state": "Courses 1 and 2 wait on each other. Result false",
+                "caption": "Neither can be the first to complete in this cycle."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "numCourses = 4, prerequisites = [[1, 0], [2, 1], [1, 2]]. Each pair lists [course, prerequisite].",
+            "output": "false. Courses 1 and 2 each require the other.",
+            "steps": [
+              "Read [1, 0] as 0 → 1, [2, 1] as 1 → 2, and [1, 2] as 2 → 1. The incoming counts for 0, 1, 2, 3 are [0, 2, 1, 0].",
+              "Queue 0 and 3. Take 0 and reduce course 1’s count from 2 to 1. It still needs course 2.",
+              "Take 3. It unlocks no courses. The queue is empty after completing only two of the four courses.",
+              "Course 1 still needs 2, and course 2 still needs 1. There is no permitted next step, so return false.",
+              "Quick check. Delete pair [1, 2]. Can you finish now? Yes. After 0, course 1 can start, then course 2. Course 3 can go anywhere."
+            ],
+            "whyItWorks": "Each completed course satisfies only its own outgoing prerequisite arrows. You can complete any ready course without violating another constraint. If tasks remain and none is ready, the prerequisite chain that keeps them waiting contains a cycle.",
+            "cost": "With V courses and E prerequisite pairs, building the graph and visiting each course and arrow at most once take O(V + E) time and O(V + E) space.",
+            "pitfall": "Count all courses, even isolated ones. Reversing all arrows still detects a cycle in this yes-or-no problem, but it would give the wrong direction for an actual course order."
           }
         },
         {
@@ -5175,14 +5210,14 @@
           "difficulty": "Medium",
           "number": 210,
           "url": "https://leetcode.com/problems/course-schedule-ii/",
-          "prompt": "Return one valid order in which to take all courses, or an empty list if impossible.",
-          "why": "Append a course to the answer when it leaves the zero-indegree queue. The final list is valid exactly when it contains every course.",
+          "prompt": "Return any order that includes every course and respects its prerequisites. Return an empty list when no order works.",
+          "why": "Write down each course when you take it from the ready queue. Return the written order only if it contains all courses.",
           "visual": {
             "items": [
-              "0",
-              "1",
-              "2",
-              "3"
+              0,
+              1,
+              2,
+              3
             ],
             "frames": [
               {
@@ -5190,37 +5225,55 @@
                   0,
                   1
                 ],
-                "caption": "Courses 0 and 1 have no prerequisites; either may appear first.",
-                "state": "queue = [0, 1]"
+                "state": "Queue [0, 1]. Counts [0, 0, 2, 1]",
+                "caption": "Courses 0 and 1 have no prerequisites."
               },
               {
                 "active": [
                   0,
                   2
                 ],
-                "caption": "Take 0. Its outgoing prerequisite edge reduces course 2’s indegree.",
-                "state": "order = [0]"
+                "state": "Take 0. Order [0]. Course 2 needs 1 more",
+                "caption": "Course 2 still waits for 1."
               },
               {
                 "active": [
                   1,
-                  2,
-                  3
+                  2
                 ],
-                "caption": "Take 1; now 2 is unlocked. Completing 2 later unlocks 3.",
-                "state": "order = [0, 1, 2, 3]"
+                "state": "Take 1. Order [0, 1]. Queue [2]",
+                "caption": "Course 2 now has both prerequisites."
               },
               {
                 "active": [
-                  0,
-                  1,
                   2,
                   3
                 ],
-                "caption": "Every course appears once and each prerequisite precedes its dependent course.",
-                "state": "valid order · O(V + E)"
+                "state": "Take 2. Order [0, 1, 2]. Queue [3]",
+                "caption": "Course 2 unlocks course 3."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "Take 3. Result [0, 1, 2, 3]",
+                "caption": "The result is complete. Each arrow goes from an earlier to a later course."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "numCourses = 4, prerequisites = [[2, 0], [2, 1], [3, 2]].",
+            "output": "[0, 1, 2, 3] is one valid answer.",
+            "steps": [
+              "Draw 0 → 2, 1 → 2, and 2 → 3. Their incoming counts by course number are [0, 0, 2, 1]. Queue 0 and 1.",
+              "Take 0 and append it to the result. Course 2 still needs 1. Take 1 and append it. Course 2 has zero prerequisites left and joins the queue.",
+              "Take 2, append it, and reduce course 3’s count from 1 to 0. Then take 3 and append it.",
+              "The four courses appear once and the result length matches numCourses. If the queue had stalled early, return [] instead of the partial result.",
+              "Quick check. Does [1, 0, 2, 3] also work? Yes. Either 0 or 1 can go first. Course 2 still follows both and precedes 3."
+            ],
+            "whyItWorks": "Writing a course only once its count reaches zero ensures all its prerequisites are already written. One decrement per finished prerequisite also prevents a course from joining the queue twice.",
+            "cost": "With V courses and E prerequisite pairs, graph construction and the queue take O(V + E) time and O(V + E) space, including the result.",
+            "pitfall": "The input is [course, prerequisite]. Store arrows in the opposite order, prerequisite → course, so the returned list puts classes in the order you can take them."
           }
         },
         {
@@ -5228,46 +5281,123 @@
           "difficulty": "Medium",
           "number": 2115,
           "url": "https://leetcode.com/problems/find-all-possible-recipes-from-given-supplies/",
-          "prompt": "Find each recipe that can be produced from the initial supplies and other producible recipes.",
-          "why": "Treat each ingredient as a prerequisite for its recipe. Start with available supplies; when an ingredient becomes available, decrement the dependent recipe counts and enqueue newly unlocked recipes.",
+          "prompt": "Find every recipe you can make from your starting supplies and the recipes they unlock.",
+          "why": "Queue items you actually have. Each available ingredient lowers the missing count for recipes that need it. A completed recipe becomes an available ingredient for other recipes.",
           "visual": {
             "items": [
-              "yeast",
               "flour",
-              "bread",
+              "yeast",
               "ham",
-              "sandwich"
+              "bread",
+              "sandwich",
+              "carrot",
+              "stew"
             ],
             "frames": [
-              {
-                "active": [
-                  1
-                ],
-                "caption": "Flour is already available, so it satisfies one dependency of bread.",
-                "state": "bread remaining ingredients = 1"
-              },
               {
                 "active": [
                   0,
                   1,
                   2
                 ],
-                "caption": "Yeast is also supplied; bread reaches zero missing ingredients and becomes available.",
-                "state": "available = {flour, yeast, bread}"
+                "state": "Queue [flour, yeast, ham]. Missing counts [2, 2, 1]",
+                "caption": "Counts are for bread, sandwich, and stew, in that order. Carrot is missing."
+              },
+              {
+                "active": [
+                  0,
+                  3
+                ],
+                "state": "Use flour. Missing counts [1, 2, 1]",
+                "caption": "Bread still needs yeast."
+              },
+              {
+                "active": [
+                  1,
+                  3
+                ],
+                "state": "Use yeast. Bread is ready. Queue [ham, bread]",
+                "caption": "Record bread and queue it as a new ingredient."
               },
               {
                 "active": [
                   2,
+                  4
+                ],
+                "state": "Use ham. Sandwich needs 1 more",
+                "caption": "Sandwich still needs bread, which is next in the queue."
+              },
+              {
+                "active": [
                   3,
                   4
                 ],
-                "caption": "Bread and ham satisfy the sandwich recipe, unlocking it in turn.",
-                "state": "recipes = [bread, sandwich]"
+                "state": "Use bread. Sandwich is ready",
+                "caption": "Record sandwich and queue it."
+              },
+              {
+                "active": [
+                  4,
+                  5,
+                  6
+                ],
+                "state": "Result [bread, sandwich]. Stew still needs carrot",
+                "caption": "Sandwich unlocks nothing and no remaining item can make carrot available."
               }
             ]
+          },
+          "walkthrough": {
+            "input": "recipes = [\"bread\", \"sandwich\", \"stew\"], ingredients = [[\"flour\", \"yeast\"], [\"bread\", \"ham\"], [\"carrot\"]], supplies = [\"flour\", \"yeast\", \"ham\"].",
+            "output": "[\"bread\", \"sandwich\"], in either order.",
+            "steps": [
+              "For each ingredient, list the recipes that use it. Flour and yeast each point to bread. Bread and ham each point to sandwich. Carrot points to stew. The missing counts for bread, sandwich, and stew start at [2, 2, 1].",
+              "Queue only the three supplied names. An ingredient stays available after you use it. Take flour and reduce bread’s count from 2 to 1. Take yeast and reduce it to 0. Record bread as makeable and append it to the queue behind ham.",
+              "Take ham, reducing sandwich’s count from 2 to 1. Then take bread, reducing sandwich’s count to 0. Record sandwich and append it to the queue.",
+              "Take sandwich. Nothing uses it here, so the queue empties. Stew still needs carrot, which never became available.",
+              "Quick check. If carrot is also a starting supply, what changes? Processing carrot brings stew’s count to zero, so the answer includes all three recipes."
+            ],
+            "whyItWorks": "Each queued name is either supplied or made from ingredients that were already available. Every recipe whose final missing ingredient becomes available is recorded. Unavailable ingredients and recipe cycles cannot create items on their own.",
+            "cost": "With R recipes, S starting supplies, and E ingredient-to-recipe links, building and processing the lists use O(R + S + E) time and space, treating hash table operations on the names as constant time.",
+            "pitfall": "An ingredient with no prerequisites of its own may still be missing. Start with supplied names only. Queue a finished recipe as an ingredient, and keep original supplies out of the answer."
           }
         }
-      ]
+      ],
+      "lesson": {
+        "intuition": "Think of getting four chores done. C needs both A and B, and D needs C. You can put A and B in either order, but C stays on hold until both finish. Each time you complete a chore, cross it off the checklist of every chore that depends on it.",
+        "terms": [
+          {
+            "term": "Directed graph",
+            "definition": "Tasks are nodes. An arrow, or directed edge, A → C means A must be done before C."
+          },
+          {
+            "term": "Indegree",
+            "definition": "The number of arrows pointing into a node. During the algorithm, the remaining count tells you how many prerequisites are still unfinished."
+          },
+          {
+            "term": "Ready queue",
+            "definition": "A list of tasks that can start now. Take from the front and append newly ready tasks to the back."
+          },
+          {
+            "term": "Cycle",
+            "definition": "A chain of arrows that returns to its starting node. If A needs B and B needs A, neither can start."
+          },
+          {
+            "term": "Topological order",
+            "definition": "A list of all the tasks in which each prerequisite appears before the task that needs it. Several orders may be valid."
+          }
+        ],
+        "steps": [
+          "Draw A → C, B → C, and C → D. Count incoming edges in the order A, B, C, D. The counts are [0, 0, 2, 1]. Queue A and B.",
+          "Take A from the front and write it in the answer. Its arrow leads to C, so reduce C’s count from 2 to 1. Only B is ready now.",
+          "Take B. C’s count drops from 1 to 0, so append C to the queue. Take C next. Its arrow reduces D’s count from 1 to 0, so queue D. Take D and finish with [A, B, C, D].",
+          "Every task enters the queue after all its prerequisites appear in the answer. If tasks remain after the queue empties, each remaining task still needs a remaining task. Following prerequisites among finitely many remaining tasks eventually revisits one, showing a cycle.",
+          "Store a list of outgoing arrows for each task. With V tasks and E arrows, the queue and counts need space for V tasks, the arrow lists need space for E arrows, and you visit each task and each arrow at most once during the sweep. Both running time and total storage are O(V + E)."
+        ],
+        "check": {
+          "question": "If you take B before A, can you take C next? What order can you finish with?",
+          "answer": "C still needs A, so its remaining count is 1. Take A next to unlock C. [B, A, C, D] is valid."
+        }
+      }
     },
     {
       "id": "dijkstra-shortest-paths",
@@ -7980,5 +8110,5 @@
       }
     }
   ],
-  "featuredTopicId": "sweep-line-events"
+  "featuredTopicId": "topological-sort"
 }
