@@ -706,13 +706,14 @@
     {
       "id": "binary-search",
       "title": "Binary search",
-      "subtitle": "Use the order of a list to rule out about half the positions at each step.",
-      "summary": "Binary search checks the middle of a range of possible positions. In a sorted list, the middle value tells you which half can still contain the target. Repeat on the remaining range until you find the value or run out of positions.",
+      "subtitle": "Find a value or the boundary where a sorted list changes.",
+      "summary": "Binary search uses one comparison to remove about half the positions still worth checking. It can stop when it finds a value, or keep searching for the first position that meets a rule. Two such boundaries mark the whole run of a repeated value.",
       "principles": [
         "Before each check, the answer, if present, is still between left and right. This promise is called an invariant.",
         "For an exact match, an inclusive range may contain one item when left equals right. Keep going until left is greater than right.",
         "In a rotated list, first identify a part that is still sorted. Its endpoints tell you whether the target can be in that part.",
-        "In a minimum search, keep mid if it could itself be the answer. Every update must make the range smaller."
+        "In a minimum search, keep mid if it could itself be the answer. Every update must make the range smaller.",
+        "For duplicates, use the first index whose value is at least the target and the first index whose value is greater. The second boundary is one past the last match."
       ],
       "conceptFrames": {
         "items": [
@@ -794,7 +795,8 @@
             "steps": [
               "Start with left = 0 and right = 5. The middle index (0 + 5) // 2 is 2, and nums[2] is 3.",
               "Because 3 < 9, drop index 2 and everything to its left. The next range is indices 3 through 5.",
-              "The new middle index is 4. Its value is 9, so return 4. If the range ever becomes empty instead, return −1."
+              "The new middle index is 4. Its value is 9, so return 4. If the range ever becomes empty instead, return −1.",
+              "Quick check. Search for 12 instead. After checking index 4, what remains? Only index 5 remains because 9 and every earlier value are too small. Index 5 contains 12."
             ],
             "whyItWorks": "Sorted order guarantees that a comparison rules out one side. Since you keep every position where the target could still be, a later check finds it if it exists.",
             "cost": "O(log n) checks because each discards about half the remaining positions. O(1) extra space with a loop.",
@@ -849,7 +851,8 @@
               "Start at indices 0 and 6. The middle value 7 differs from the target. Since nums[left] ≤ nums[mid], the segment from 4 to 7 is sorted.",
               "The target 0 falls outside 4 through 7, so discard that sorted side and set left = 4.",
               "The next middle value is 1. The sorted left side is [0, 1]. The target is inside its value range, so keep the part before mid and set right = 4.",
-              "Check the one remaining position. Index 4 contains 0."
+              "Check the one remaining position. Index 4 contains 0.",
+              "Quick check. If the target is 5, which side do you keep after checking 7 first? Keep indices 0 through 2. That sorted side can contain 5 because 4 ≤ 5 < 7."
             ],
             "whyItWorks": "The rotated input with distinct values has at most one drop. If the left side is sorted, keep it only when nums[left] ≤ target < nums[mid]. Otherwise the right side is sorted and you can use nums[mid] < target ≤ nums[right] to decide whether to keep it. These strict midpoint comparisons apply after checking equality.",
             "cost": "O(log n) time because each step keeps just one half. O(1) extra space.",
@@ -910,11 +913,97 @@
             "steps": [
               "Compare middle value 7 with the right edge 2. Since 7 > 2, the drop to the smallest element must be after mid. Move left to index 4.",
               "In [0, 1, 2], compare midpoint 1 with rightmost 2. The minimum can be at mid or to its left, so set right = 5 and keep mid.",
-              "Now the range is [0, 1]. A comparison of 0 with 1 moves right to 4. The bounds meet and nums[4] is 0."
+              "Now the range is [0, 1]. A comparison of 0 with 1 moves right to 4. The bounds meet and nums[4] is 0.",
+              "Quick check. Try [1, 2, 3]. What happens on the first comparison? 2 is smaller than 3, so keep mid by setting right to 1. The next check narrows to index 0, and the minimum is 1."
             ],
             "whyItWorks": "When nums[mid] > nums[right], the low part of the rotation is to the right of mid. When nums[mid] < nums[right], the right segment increases, so no position to the right of mid beats mid itself.",
             "cost": "O(log n) time and O(1) extra space. Distinct values make each comparison decisive.",
             "pitfall": "Use a loop that stops when left equals right. On the smaller-than branch set right = mid because the middle value could be the minimum."
+          }
+        },
+        {
+          "title": "Find First and Last Position of Element in Sorted Array",
+          "difficulty": "Medium",
+          "number": 34,
+          "url": "https://leetcode.com/problems/find-first-and-last-position-of-element-in-sorted-array/",
+          "prompt": "Return the first and last indices of a target in a sorted list. If it is missing, return [−1, −1].",
+          "why": "Search for the first value at least as large as the target, then for the first value larger than it. Every match falls between those two boundaries.",
+          "visual": {
+            "items": [
+              5,
+              7,
+              7,
+              8,
+              8,
+              10
+            ],
+            "frames": [
+              {
+                "left": 0,
+                "right": 5,
+                "pivot": 3,
+                "state": "Lower bound. Index 3 holds 8. hi = 3",
+              "caption": "The L and R markers show the first and last positions you can still check. R is hi − 1. The 8 at index 3 passes the rule, so move hi to 3."
+              },
+              {
+                "left": 0,
+                "right": 2,
+                "pivot": 1,
+                "state": "Lower bound. Index 1 holds 7. lo = 2",
+                "caption": "Everything up through index 1 is too small."
+              },
+              {
+                "left": 2,
+                "right": 2,
+                "pivot": 2,
+                "state": "Lower bound. Index 2 holds 7. lo = hi = 3",
+                "caption": "The edges meet at index 3. It is the first 8, so the target exists."
+              },
+              {
+                "left": 0,
+                "right": 5,
+                "pivot": 3,
+                "state": "Upper bound. Index 3 holds 8. lo = 4",
+                "caption": "Start a fresh search. An equal value falls before the first strictly larger one."
+              },
+              {
+                "left": 4,
+                "right": 5,
+                "pivot": 5,
+                "state": "Upper bound. Index 5 holds 10. hi = 5",
+                "caption": "The first larger value could be here or earlier."
+              },
+              {
+                "left": 4,
+                "right": 4,
+                "pivot": 4,
+                "state": "Upper bound. Index 4 holds 8. lo = hi = 5",
+                "caption": "The edges meet at 5, the first position after the run of 8s."
+              },
+              {
+                "active": [
+                  3,
+                  4
+                ],
+                "state": "Result [3, 4]",
+                "caption": "Return the lower bound and one less than the upper bound. Both highlighted values equal 8."
+              }
+            ]
+          },
+          "walkthrough": {
+            "input": "nums = [5, 7, 7, 8, 8, 10], target = 8.",
+            "output": "[3, 4]",
+            "steps": [
+              "Use lo = 0 and hi = len(nums). When lo < hi, check mid = (lo + hi) // 2. On a value that passes the rule, set hi = mid. That index could be the boundary. On a value that fails, set lo = mid + 1. Stop when the edges meet. The tiles highlight the indices still eligible to be checked, and the boundary can also be at hi.",
+              "Find the first value at least 8. Check index 3, value 8, which passes. Move hi to 3. Check index 1, value 7, which fails, so move lo to 2. Check index 2, value 7, which fails, so move lo to 3. Both edges meet at 3.",
+              "Check that the lower bound is inside the array and contains the target. If it is past the end or contains a different value, return [−1, −1]. Here nums[3] is 8, so continue.",
+              "Find the first value strictly greater than 8. Reset lo and hi. Check index 3, value 8, which fails, so move lo to 4. Check index 5, value 10, which passes, so move hi to 5. Check index 4, value 8, which fails, so move lo to 5. The edges meet at 5.",
+              "The last 8 is one index before the upper bound. Return [3, 5 − 1], which is [3, 4].",
+              "Quick check. If the list is [4, 4, 4] and the target is 4, what are the two bounds? The first value at least 4 is at 0. Nothing is greater than 4, so the upper bound is 3. Return [0, 2]."
+            ],
+            "whyItWorks": "The sorted array gives each rule a run of failures followed by a run of passes. If mid passes, the first passing position is at mid or earlier. If mid fails, all earlier positions fail too. Each update preserves the boundary and shrinks the search. The two rules bracket exactly the target values.",
+            "cost": "Two searches each do O(log n) comparisons, so total time is O(log n). A loop needs O(1) extra space. Skipping outward from an arbitrary match could take O(n) time if many values repeat.",
+            "pitfall": "The upper bound comes after the last match. Verify the lower bound before using it as an index, and subtract one from the upper bound for the inclusive answer."
           }
         }
       ],
@@ -927,7 +1016,7 @@
           },
           {
             "term": "Search range",
-            "definition": "The positions still worth checking. In this lesson, left and right both belong to the range."
+            "definition": "The positions still worth checking. An inclusive range [left, right] includes both ends. A half-open range [lo, hi) includes lo and excludes hi."
           },
           {
             "term": "Midpoint",
@@ -936,13 +1025,21 @@
           {
             "term": "Rotated list",
             "definition": "A sorted list cut once and rejoined with the back part first. For example, [0, 1, 2, 4] can become [2, 4, 0, 1]."
+          },
+          {
+            "term": "Invariant",
+            "definition": "A promise that remains true after each update. In an exact search, the promise is that the target, if present, still has a position inside the search range."
+          },
+          {
+            "term": "Lower and upper bounds",
+            "definition": "In a sorted list, the lower bound is the first position with a value at least the target. The upper bound is the first position with a value greater than the target. If there is no such value, the bound is the list length."
           }
         ],
         "steps": [
-          "Set left to 0 and right to the last index. If left is greater than right, the range is empty.",
-          "Compute mid and compare nums[mid] to the target. If they are equal, return mid.",
-          "If the middle value is too small, every index up to mid is too small. Set left = mid + 1. If the middle value is too large, set right = mid − 1.",
-          "Repeat on the smaller range. If it becomes empty, return −1. Checking about half as many positions each time gives O(log n) time."
+          "For an exact search, start with left = 0 and right = the last index. Find 9 in [−1, 0, 3, 5, 9, 12]. The midpoint of indices 0 through 5 is index 2, where the value is 3.",
+          "Since 3 is smaller than 9, indices 0 through 2 are too small. Set left = mid + 1 and keep indices 3 through 5. The new midpoint, index 4, contains 9. Return 4.",
+          "When the midpoint value is too large, set right = mid − 1. If left becomes greater than right, all candidates have been ruled out. Return −1. Using a loop takes O(log n) comparisons and O(1) extra space because each check cuts the candidate range roughly in half.",
+          "For the first match among duplicates, equality can hide an earlier match. While looking for the first position whose value is at least the target, keep searching to its left after an equality. The boundary walkthrough shows how to keep the matching position as a possible answer while making progress."
         ],
         "check": {
           "question": "Search for 2 in [−1, 0, 3, 5, 9, 12]. After checking 3 at index 2, which positions remain? What should the search return?",
@@ -8110,5 +8207,5 @@
       }
     }
   ],
-  "featuredTopicId": "topological-sort"
+  "featuredTopicId": "binary-search"
 }

@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-16T08:02:07+08:00",
+  "lastUpdated": "2026-12-17T08:05:40+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -7112,6 +7112,163 @@
         ],
         "verify": "Delay cross-region replication, save revision 8, and move the session to a replica at 7. Verify that a read returns at least 8 or a retryable error. Drop a save response just after commit, retry it, and verify only one revision increment. Repeat while the writer is unavailable and with late responses arriving out of order."
       }
+    },
+    "warehouse-inventory-transfer": {
+      "intro": "Move units between available, reserved, and in-transit balances in short database transactions. Reconcile each package against a manifest before crediting the destination.",
+      "sections": [
+        {
+          "title": "Define the transfer contract",
+          "body": "Each transfer moves a positive quantity of one SKU from one warehouse to a different warehouse. Authorized staff reserve stock, confirm departure with a package manifest, and receive each package at the destination. They may cancel a transfer before departure. The receiving screen can show partial arrival. Lost and damaged stock gets flagged for operational review. Formal write-offs, intercompany accounting, and carrier routing are outside the case."
+        },
+        {
+          "title": "Reserve units and serialize competing requests",
+          "body": "Key warehouse balances by warehouse and SKU. Keep available and reserved units in that row. A short PostgreSQL transaction claims a request ID, checks the available balance under a row lock, transfers the requested quantity from available to reserved, and records a new transfer, a movement entry, and a result receipt. Suppose warehouse A has 12 units. A reservation for 10 leaves 2 available and 10 reserved. A competing reservation for 5, after waiting for the row, sees 2 and is rejected. Keep all stock-changing paths subject to the same balance rule and reject nonpositive quantities at the boundary."
+        },
+        {
+          "title": "Confirm the physical handoffs in order",
+          "body": "The source records actual departure and supplies a manifest of uniquely labeled packages whose quantities add to the reservation. Confirm departure once from the reserved state. Move the source reserved balance down and set the transfer’s in-transit quantity to the shipped amount. The destination can receive each package in any order. For a 10-unit shipment with packages of 6 and 4, receiving the first adds 6 to destination availability and leaves 4 in transit. The second adds 4 and completes the transfer. Before departure, a cancellation releases the reservation back to source availability. Serialize cancellation and departure on the same transfer row so only one can succeed."
+        },
+        {
+          "title": "Handle duplicates and out-of-order events",
+          "body": "Persist results under a unique request ID scoped to the operation and caller. A retry with the same input returns the original receipt, including after a lost response. A receiving transaction locks the transfer row, checks the destination and the manifest package, and records one accepted receipt per transfer and package ID. It updates destination availability, the remaining in-transit quantity, and the movement log atomically. A second device scanning the same package finds the existing package receipt even with a different request ID. If a destination scan arrives before the departure is recorded, return a retryable state and keep the scan pending until the manifest is available. A scan by itself does not authorize credit for a package missing from the manifest."
+        },
+        {
+          "title": "Reconcile counts and detect exceptions",
+          "body": "The current balance and transfer rows are the operational source of truth. The immutable movement log records each committed delta and its actor, request, and package when applicable. Compare balances against opening balances plus movements using a consistent database snapshot. Preserve the invariant that available plus reserved across warehouses, plus in transit, stays constant for transfers of a SKU. Compare the manifest and accepted receipts to find packages overdue. Keep their quantity in transit until staff resolve the physical discrepancy. Use the ledger and physical counts together to distinguish a delayed scan from a real loss."
+        }
+      ],
+      "board": [
+        {
+          "title": "Reserve stock at the source",
+          "steps": [
+            {
+              "name": "Warehouse operator",
+              "detail": "Requests a transfer of 10 units with a stable request ID."
+            },
+            {
+              "name": "Transfer API",
+              "detail": "Checks the operator and claims or reuses the request receipt.",
+              "stackIds": [
+                "inventory-db"
+              ]
+            },
+            {
+              "name": "Source inventory row",
+              "detail": "Locks the balance and moves 10 available units into reserved stock.",
+              "stackIds": [
+                "inventory-db"
+              ]
+            },
+            {
+              "name": "Transfer record",
+              "detail": "Commits the reservation and stock movement together.",
+              "stackIds": [
+                "inventory-db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Ship and receive packages",
+          "steps": [
+            {
+              "name": "Source warehouse scanner",
+              "detail": "Confirms departure with two packages holding 6 and 4 units."
+            },
+            {
+              "name": "Transfer service",
+              "detail": "Validates the manifest and moves all 10 reserved units into transit.",
+              "stackIds": [
+                "inventory-db"
+              ]
+            },
+            {
+              "name": "Destination warehouse scanner",
+              "detail": "Scans the package of 6. The scan carries the transfer and package IDs."
+            },
+            {
+              "name": "Receiving transaction",
+              "detail": "Accepts the package once, credits 6 at the destination, and leaves 4 in transit.",
+              "stackIds": [
+                "inventory-db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover and reconcile",
+          "steps": [
+            {
+              "name": "Warehouse scanner",
+              "detail": "Retries after a timeout or shows that a scan awaits the departure record."
+            },
+            {
+              "name": "Receipt lookup",
+              "detail": "Returns the stored result for a receive already committed.",
+              "stackIds": [
+                "inventory-db"
+              ]
+            },
+            {
+              "name": "Reconciliation job",
+              "detail": "Audits posted movements and lists manifest packages without receipts.",
+              "stackIds": [
+                "inventory-db"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "inventory-db",
+          "name": "PostgreSQL transactions and row locks",
+          "role": "Holds warehouse SKU balances, transfer stages, package receipts, and the immutable movement log.",
+          "reason": "Transactions commit each handoff atomically. Row locks serialize changes to a transfer or a warehouse SKU balance, and unique keys enforce request and package identity.",
+          "tradeoff": "A hot SKU row serializes reservations. Keep transactions short, avoid external calls while holding locks, and measure wait time before partitioning inventory across independent pools.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Reserve a SKU quantity, confirm departure with a manifest, receive packages, cancel before departure, and show transfer status.",
+        "constraints": "Available and reserved stock cannot go negative. Each manifest package credits destination stock once. Source and destination actions can race or retry.",
+        "outOfScope": "Shopping cart reservations, carriers and routing, and financial treatment of damaged or lost units.",
+        "entities": "Warehouse SKU balance, transfer, manifest package, operation receipt, package receipt, stock movement.",
+        "interfaces": [
+          {
+            "call": "POST /transfers",
+            "purpose": "Create a reservation at the source."
+          },
+          {
+            "call": "POST /transfers/{id}/departure",
+            "purpose": "Record departure with the confirmed package manifest."
+          },
+          {
+            "call": "POST /transfers/{id}/receipts",
+            "purpose": "Receive a package at the destination and return the stored result on retry."
+          },
+          {
+            "call": "POST /transfers/{id}/cancel",
+            "purpose": "Release reserved units before departure."
+          },
+          {
+            "call": "GET /transfers/{id}",
+            "purpose": "Show the transfer stage and counts of shipped, received, and remaining units."
+          }
+        ],
+        "baseline": "Trace 10 units from available to reserved at the source, then into transit on departure. Scanning a six-unit package credits the destination and leaves four units in transit until the second scan.",
+        "deepDives": [
+          {
+            "question": "How do two reservations avoid allocating the same units, and what if cancel races departure?",
+            "response": "Lock the warehouse SKU balance when reserving and check the latest quantity under that lock. Lock the transfer when changing its stage. The first cancellation or departure makes the other ineligible. Keep transaction lock ordering consistent and make retries reuse the same request ID."
+          },
+          {
+            "question": "How does the destination handle repeated package scans and partial arrivals?",
+            "response": "Use the manifest quantity as the movement amount and a unique receipt per transfer and package. Insert the receipt and update the balances and movement record together. Partial arrival reduces the in-transit balance by exactly the package amount. A duplicate leaves balances as they were, and a scan before the manifest remains pending."
+          }
+        ],
+        "verify": "Race reservations for 10 and 5 against a balance of 12 and verify only one succeeds. Race cancellation against departure, replay a six-unit package from two devices, and drop a response after commit. Check source, transit, and destination totals against the movement log."
+      }
     }
   },
   "systems": [
@@ -7788,58 +7945,114 @@
         "Show how another region decides whether its local row is fresh enough.",
         "Explain what happens when replication lags, the writer is unreachable, or a save response is lost."
       ]
+    },
+    {
+      "id": "warehouse-inventory-transfer",
+      "title": "Design a warehouse inventory transfer service",
+      "topic": "Stock reservations, in-transit inventory, and duplicate receiving scans",
+      "tag": "Advanced",
+      "scenario": "A retailer moves stock between warehouses. Operations staff reserve units at the source, confirm departure, and scan packages as they arrive. The service must track stock through each handoff, including partial arrivals and repeated scans.",
+      "guide": [
+        "Define when a unit can be allocated, when it is in transit, and when it becomes available at the destination.",
+        "Trace a reservation, a departure, and the first of two package arrivals.",
+        "Explain why competing reservations cannot oversell the source and why retries cannot count a package twice.",
+        "Describe how you would reconcile inventory and investigate a package that never arrives."
+      ]
     }
   ],
   "trend": {
-    "title": "Report the reason an agent turn failed after retries",
-    "intro": "The December 15 Hermes Agent canary adds a structured provider failure reason to its turn-end hook. The final record can distinguish a rate limit, a billing problem, or another provider failure once the turn stops. Keep this outcome separate from the errors of individual attempts so a recovered turn counts as a success.",
+    "title": "Use agent budget warnings to review remaining work",
+    "intro": "The December 16 OpenAI Go SDK release adds a typed event for an Agents API session crossing a spending threshold. It can arrive during a turn and includes the crossed percentage and the limit recorded at that time. The stream continues after this warning. The API uses a separate budget-reached event for a pause.",
     "points": [
       {
-        "title": "Record a stable failure category",
-        "text": "Keep the final turn outcome and a short provider failure category. Attach the retry verdict and a reset time when the provider supplies one. Keep attempt events for diagnosis. Classify interruptions and local failures separately from provider failures, and give unknown codes an explicit category."
+        "title": "Keep the turn running and update the spending view",
+        "text": "Read the warning as progress, retain the event ID, and show the reported threshold. Apply notifications at most once per event even if the stream replays it. A jump can emit only the highest newly crossed threshold, so a warning for a higher percentage should also trigger any applicable lower-threshold policy that has yet to run."
       },
       {
-        "title": "Use the category to choose the next action",
-        "text": "For a temporary limit, show the wait or schedule a bounded retry if the workflow can safely resume. Escalate a spending or billing limit to the operator who can change it. OpenAI documents several distinct causes under HTTP 429, so consult the provider’s structured error details before suggesting a fix. Before repeating a turn that ran tools, check which external results already committed."
+        "title": "Decide which work can still start",
+        "text": "Use the warning at the next checkpoint you control. Estimate the cost of the remaining steps before dispatching another expensive model call, and ask the user to narrow or approve work when your task policy requires it. Keep application spend policy and usage for external tools in your own records. A provider warning reflects recorded session spend and can arrive after work has started."
       },
       {
-        "title": "Test final outcomes with a stubbed provider",
-        "text": "Simulate a rate limit followed by success, repeated throttling through the retry deadline, and a billing limit. Check that the first is counted as success with an attempt error, and that the others show different final reasons. Cancel a turn during its retry wait and verify it is recorded as interrupted. Use stable categories for metrics and keep raw provider messages out of metric labels."
+        "title": "Test the warning and pause separately",
+        "text": "Stub a stream with a warning followed by continued output, a replay of the same event, and a jump across multiple warning thresholds. Verify the turn stays active and duplicate notifications are suppressed. Exercise a budget-reached event separately so the interface shows the paused state and retains the task checkpoint."
       }
     ],
-    "sourceTitle": "Hermes Agent · December 15 canary",
-    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261215T065603Z-v1.0.4",
-    "readingTitle": "Hermes Agent · Provider failure fields at turn end",
-    "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/c8cca096",
-    "readingSummary": "Shows the failure fields provided when a turn ends after provider errors, and when recovered and interrupted turns leave those fields empty.",
+    "sourceTitle": "OpenAI Go SDK · v4.10.0 release",
+    "sourceUrl": "https://github.com/openai/openai-go/releases/tag/v4.10.0",
+    "readingTitle": "OpenAI Go SDK · Session budget event schema and tests",
+    "readingUrl": "https://github.com/openai/openai-go/commit/9286947",
+    "readingSummary": "Documents the threshold snapshot, behavior when spend crosses multiple thresholds, and how the typed warning differs from the budget pause.",
     "sources": [
       {
-        "title": "Hermes Agent December 15 canary",
-        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261215T065603Z-v1.0.4",
-        "note": "Lists the new provider failure category on the turn-end hook."
+        "title": "OpenAI Go SDK v4.10.0 (December 16)",
+        "url": "https://github.com/openai/openai-go/releases/tag/v4.10.0",
+        "note": "Ships support for the agent session budget warning event."
       },
       {
-        "title": "Hermes turn-end hook implementation and tests",
-        "url": "https://github.com/NousResearch/hermes-agent/commit/c8cca096",
-        "note": "Defines the category, retry verdict, reset time, and final-route attempt count and tests how the fields are emitted."
+        "title": "OpenAI SDK budget event schema and streaming tests",
+        "url": "https://github.com/openai/openai-go/commit/9286947",
+        "note": "Defines the emitted fields, threshold jump behavior, and warning versus pause semantics for this API."
       },
       {
-        "title": "OpenAI API error codes",
-        "url": "https://developers.openai.com/api/docs/guides/error-codes",
-        "note": "Documents rate-limit and spend-limit cases that can share the same HTTP status."
-      },
-      {
-        "title": "OpenTelemetry error attributes",
-        "url": "https://opentelemetry.io/docs/specs/semconv/registry/attributes/error/",
-        "note": "Recommends predictable error types with a small, bounded number of values."
+        "title": "LangGraph 1.3.4 release",
+        "url": "https://github.com/langchain-ai/langgraph/releases/tag/1.3.4",
+        "note": "Lists the step-timeout deprecation and recent checkpoint package versions."
       }
     ],
-    "reviewSummary": "Reviewed the December 15 Hermes canary and its implementation, alongside the provider error reference and telemetry conventions. This adds turn-level failure reporting to the earlier advice on streams and cancellation. The Hermes fields are specific to this canary path. Each integration still needs to check which errors reach its terminal event and what a retry can safely repeat.",
-    "reviewed": "2026-12-16",
-    "updated": "2026-12-16"
+    "reviewSummary": "Reviewed the December 16 SDK release and its budget event schema and compared recent LangGraph runtime changes. The new signal supports an in-turn budget checkpoint and is distinct from reporting cost after a task. Its documented semantics apply to provider-recorded session spend. Remaining-work estimates and external tool costs still depend on the application.",
+    "reviewed": "2026-12-17",
+    "updated": "2026-12-17"
   },
-  "featuredSystemId": "multi-region-profile-service",
+  "featuredSystemId": "warehouse-inventory-transfer",
   "trendHistory": [
+    {
+      "title": "Report the reason an agent turn failed after retries",
+      "intro": "The December 15 Hermes Agent canary adds a structured provider failure reason to its turn-end hook. The final record can distinguish a rate limit, a billing problem, or another provider failure once the turn stops. Keep this outcome separate from the errors of individual attempts so a recovered turn counts as a success.",
+      "points": [
+        {
+          "title": "Record a stable failure category",
+          "text": "Keep the final turn outcome and a short provider failure category. Attach the retry verdict and a reset time when the provider supplies one. Keep attempt events for diagnosis. Classify interruptions and local failures separately from provider failures, and give unknown codes an explicit category."
+        },
+        {
+          "title": "Use the category to choose the next action",
+          "text": "For a temporary limit, show the wait or schedule a bounded retry if the workflow can safely resume. Escalate a spending or billing limit to the operator who can change it. OpenAI documents several distinct causes under HTTP 429, so consult the provider’s structured error details before suggesting a fix. Before repeating a turn that ran tools, check which external results already committed."
+        },
+        {
+          "title": "Test final outcomes with a stubbed provider",
+          "text": "Simulate a rate limit followed by success, repeated throttling through the retry deadline, and a billing limit. Check that the first is counted as success with an attempt error, and that the others show different final reasons. Cancel a turn during its retry wait and verify it is recorded as interrupted. Use stable categories for metrics and keep raw provider messages out of metric labels."
+        }
+      ],
+      "sourceTitle": "Hermes Agent · December 15 canary",
+      "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261215T065603Z-v1.0.4",
+      "readingTitle": "Hermes Agent · Provider failure fields at turn end",
+      "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/c8cca096",
+      "readingSummary": "Shows the failure fields provided when a turn ends after provider errors, and when recovered and interrupted turns leave those fields empty.",
+      "sources": [
+        {
+          "title": "Hermes Agent December 15 canary",
+          "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261215T065603Z-v1.0.4",
+          "note": "Lists the new provider failure category on the turn-end hook."
+        },
+        {
+          "title": "Hermes turn-end hook implementation and tests",
+          "url": "https://github.com/NousResearch/hermes-agent/commit/c8cca096",
+          "note": "Defines the category, retry verdict, reset time, and final-route attempt count and tests how the fields are emitted."
+        },
+        {
+          "title": "OpenAI API error codes",
+          "url": "https://developers.openai.com/api/docs/guides/error-codes",
+          "note": "Documents rate-limit and spend-limit cases that can share the same HTTP status."
+        },
+        {
+          "title": "OpenTelemetry error attributes",
+          "url": "https://opentelemetry.io/docs/specs/semconv/registry/attributes/error/",
+          "note": "Recommends predictable error types with a small, bounded number of values."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 15 Hermes canary and its implementation, alongside the provider error reference and telemetry conventions. This adds turn-level failure reporting to the earlier advice on streams and cancellation. The Hermes fields are specific to this canary path. Each integration still needs to check which errors reach its terminal event and what a retry can safely repeat.",
+      "reviewed": "2026-12-16",
+      "updated": "2026-12-16"
+    },
     {
       "title": "Reject stale settings writes across agent interfaces",
       "intro": "A December 14 Hermes Agent canary added a cross-process configuration lock and an expected-version check for configuration updates. The stable notes describe the same change. A CLI and a desktop window can both start from the same settings revision. If one saves first, the other can overwrite it unless the store checks which revision the edit was based on.",
