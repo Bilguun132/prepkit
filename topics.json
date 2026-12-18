@@ -943,7 +943,7 @@
                 "right": 5,
                 "pivot": 3,
                 "state": "Lower bound. Index 3 holds 8. hi = 3",
-              "caption": "The L and R markers show the first and last positions you can still check. R is hi − 1. The 8 at index 3 passes the rule, so move hi to 3."
+                "caption": "The L and R markers show the first and last positions you can still check. R is hi − 1. The 8 at index 3 passes the rule, so move hi to 3."
               },
               {
                 "left": 0,
@@ -3239,11 +3239,12 @@
       "id": "dynamic-programming",
       "title": "Dynamic programming",
       "subtitle": "Solve smaller questions once and reuse their answers.",
-      "summary": "A dynamic programming table stores one precise answer at each index. Define what it means, then fill it in an order that makes every dependency available.",
+      "summary": "Dynamic programming saves answers to smaller questions so later steps can reuse them. A state might describe one prefix of a list or a pair of prefixes from two strings. Define the state, identify how smaller states lead to it, and fill the table in that dependency order.",
       "principles": [
-        "Say what dp[i] means before writing a formula. Decide whether the state counts ways or stores a best score.",
+        "Say exactly what a state such as dp[i] or dp[i][j] represents. Decide whether it counts ways or stores a best score.",
         "Look at the last move. Sum the counts for disjoint ways, or choose the smallest or largest candidate when optimizing.",
-        "Choose base cases and an order that makes every dependency available. Keep unreachable states separate from valid zero answers."
+        "Choose base cases and an order that makes every dependency available. Keep unreachable states separate from valid zero answers.",
+        "Choose a state that contains enough information for its transition. For comparing two string prefixes, both lengths matter, so use a two-dimensional table."
       ],
       "conceptFrames": {
         "items": [
@@ -3358,7 +3359,8 @@
             "steps": [
               "Let ways[i] count routes to stair i. Set ways[0] = 1 for the empty route and ways[1] = 1 for the single one-step route.",
               "For stair 2, add the routes from 1 and 0. There are 2 ways.",
-              "For stair 3, add 2 and 1 to get 3. For stair 4, add 3 and 2 to get 5."
+              "For stair 3, add 2 and 1 to get 3. For stair 4, add 3 and 2 to get 5.",
+              "Quick check. From the five ways to reach stair 4 and the three ways to reach stair 3, how many reach stair 5? Add 5 + 3 = 8."
             ],
             "whyItWorks": "The final jump falls into exactly one of two groups. Every earlier route in a group extends uniquely by that jump, so the two counts can be added without duplication.",
             "cost": "O(n) time and O(n) space for a table of all n stairs. Two running counts give O(1) extra space.",
@@ -3418,7 +3420,8 @@
               "Let best[i] be the maximum total from the first i houses. Use best[0] = 0 and best[1] = 6.",
               "For two houses, skipping the second gives 6. Taking it gives 9 + 0. Store 9.",
               "For three houses, skipping the third gives 9. Taking it gives 6 + best[1] = 12. Store 12.",
-              "For four houses, compare skipping for 12 with taking the fourth for 2 + best[2] = 11. Return 12."
+              "For four houses, compare skipping for 12 with taking the fourth for 2 + best[2] = 11. Return 12.",
+              "Quick check. If the fourth house held 20, would you take it? Yes. Its compatible prefix is worth 9, so taking it gives 29, which beats skipping for 12."
             ],
             "whyItWorks": "Every valid selection either excludes the last house or includes it. Including it rules out the previous house. The saved optimum two positions back is therefore the best compatible contribution.",
             "cost": "O(n) time. A full table uses O(n) space. Two previous totals suffice for O(1) extra space.",
@@ -3507,11 +3510,117 @@
               "Set fewest[0] = 0. Initially mark all positive amounts unreachable.",
               "Amounts 1 and 2 cannot be made. Set amounts 3 and 4 to 1, since each has a coin of its own.",
               "At amount 5, using a 3 would require amount 2 and using a 4 would require amount 1. Both are unreachable.",
-              "At amount 6, a last coin of 3 extends the one-coin solution for amount 3. A 4 would need amount 2, so it offers no valid solution. Return 2."
+              "At amount 6, a last coin of 3 extends the one-coin solution for amount 3. A 4 would need amount 2, so it offers no valid solution. Return 2.",
+              "Quick check. Can these coins make amount 7? Yes. Use the saved one-coin result at amount 3 and add a coin of value 4. The result is 2."
             ],
             "whyItWorks": "If a solution exists, it ends with some coin c. The coins before c must total amount−c. Replacing that prefix with the fewest coins for amount−c can only improve the solution.",
             "cost": "O(A × k) time and O(A) space for target amount A and k coin denominations.",
             "pitfall": "A largest-first choice takes 4 and leaves 2, which cannot be made. Use an unreachable marker such as infinity, and return −1 only if the final amount remains unreachable."
+          }
+        },
+        {
+          "title": "Longest Common Subsequence",
+          "number": 1143,
+          "url": "https://leetcode.com/problems/longest-common-subsequence/",
+          "difficulty": "Medium",
+          "prompt": "Find the length of the longest sequence of characters that appears in order in both strings. Characters between matches may be skipped.",
+          "why": "Use a grid that compares all pairs of prefixes. Matching last characters extend a smaller answer. Different last characters require comparing the two possibilities for skipping a character.",
+          "walkthrough": {
+            "input": "text1 = \"abc\", text2 = \"ac\".",
+            "output": "2, for the sequence \"ac\".",
+            "steps": [
+              "A subsequence keeps the order of the characters you select, but you can skip some. For example, \"ac\" is a subsequence of \"abc\". Define dp[i][j] as the length of the longest common subsequence between the first i characters of text1 and the first j characters of text2.",
+              "Create a grid with four rows, representing [\"\", \"a\", \"ab\", \"abc\"], and three columns, representing [\"\", \"a\", \"ac\"]. An empty string shares no characters with another string, so the first row and column contain zero.",
+              "At dp[1][1], both prefixes end in a. Extend the match between the empty prefixes by one, so dp[1][1] = 1. At dp[1][2], the last characters a and c differ. Compare the cell above (0) and the cell to the left (1). Keep 1.",
+              "For row 2, the first prefix is \"ab\". Against \"a\", the last characters b and a differ, and the best of above and left is 1. Against \"ac\", b and c differ, and above and left are both 1. Row 2 is [0, 1, 1].",
+              "In row 3, \"abc\" compared to \"a\" keeps 1, since c differs from a. For dp[3][2], both prefixes end in c. Extend dp[2][1], which matches \"ab\" with \"a\" and has length 1. Adding c gives 2. The full answer is dp[3][2].",
+              "Quick check. What if text2 were \"ca\"? The answer would be 1, because both a and c appear in both strings but they occur in different orders."
+            ],
+            "whyItWorks": "When the last characters match, there is an optimal common subsequence ending with that match. You can append it to an optimal match of the shorter prefixes. When the last characters differ, at least one cannot be the final matched character, so try skipping either one and reuse the larger answer. Each choice shrinks at least one prefix.",
+            "cost": "For lengths m and n, there are (m + 1) × (n + 1) cells. Each takes constant time, so time and table space are O(m × n) for nonempty strings. Keeping the current and previous row reduces extra space to O(min(m, n)) when you only need the length.",
+            "pitfall": "Each match uses one character from each string in order. Move diagonally when adding a match to avoid reusing either character. A subsequence allows gaps, so a mismatch takes the best neighboring prefix answer instead of resetting to zero."
+          },
+          "visual": {
+            "items": [
+              "0,0",
+              "0,1",
+              "0,2",
+              "1,0",
+              "1,1",
+              "1,2",
+              "2,0",
+              "2,1",
+              "2,2",
+              "3,0",
+              "3,1",
+              "3,2"
+            ],
+            "frames": [
+              {
+                "active": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  6,
+                  9
+                ],
+                "state": "Base cells all 0. Rows i = 0–3, columns j = 0–2",
+                "caption": "Each tile is a pair of prefix lengths i,j, shown in row order. Any cell with an empty prefix has value zero."
+              },
+              {
+                "active": [
+                  0,
+                  4
+                ],
+                "state": "dp[1][1] = dp[0][0] + 1 = 1",
+                "caption": "The first characters are both a. Use the cell diagonally above-left and add the matching character."
+              },
+              {
+                "active": [
+                  2,
+                  4,
+                  5
+                ],
+                "state": "dp[1][2] = max(0, 1) = 1",
+                "caption": "The last characters are a and c. Keep the best of the prefix above and the prefix on the left."
+              },
+              {
+                "active": [
+                  4,
+                  6,
+                  7
+                ],
+                "state": "dp[2][1] = max(1, 0) = 1",
+                "caption": "The last characters b and a differ. Reuse the best length from above."
+              },
+              {
+                "active": [
+                  5,
+                  7,
+                  8
+                ],
+                "state": "dp[2][2] = max(1, 1) = 1",
+                "caption": "The last characters b and c differ. Either neighbor gives length 1."
+              },
+              {
+                "active": [
+                  7,
+                  9,
+                  10
+                ],
+                "state": "dp[3][1] = max(1, 0) = 1",
+                "caption": "The last characters c and a differ. The best length remains 1."
+              },
+              {
+                "active": [
+                  7,
+                  11
+                ],
+                "state": "dp[3][2] = dp[2][1] + 1 = 2",
+                "caption": "Both prefixes end in c. The highlighted previous state matches a, so append c. The final length is 2."
+              }
+            ]
           }
         }
       ],
@@ -3532,18 +3641,27 @@
           },
           {
             "term": "Bottom-up table",
-            "definition": "A list of answers you fill from simpler states to harder states so each answer is ready when another step needs it."
+            "definition": "A list or grid of answers you fill from simpler states to harder states so each answer is ready when another step needs it."
           },
           {
             "term": "Memoization",
             "definition": "The recursive alternative. Store a state’s answer on its first calculation and return it from the cache on later calls."
+          },
+          {
+            "term": "Prefix",
+            "definition": "The first i elements of an input. The prefix of length 0 is empty."
+          },
+          {
+            "term": "Two-dimensional state",
+            "definition": "A state identified by two indices. For example, dp[i][j] can describe the best match between the first i characters of one string and the first j of another."
           }
         ],
         "steps": [
-          "Write one sentence for dp[i]. Here it is the lowest cost to land on position i, including its fee.",
-          "List the possible previous positions. To land on i, your last jump comes from i−1 or i−2, as long as that position exists.",
-          "Set cost[0] = 0 and fill left to right. Use min over valid predecessors, then add the landing fee.",
-          "Read the last answer. For this rule, only the previous two costs are needed to continue, so two variables can replace the full table if you only need the final cost."
+          "Write one sentence for dp[i]. For the stepping-stone example [0, 3, 2, 5, 1], it means the cheapest cost to stand on stone i, including its landing fee. Start at stone 0 for free.",
+          "List the last moves that can reach each stone. From stone 0 you can reach stone 1 for 3, or jump straight to stone 2 for 2. Reaching stone 2 through stone 1 would cost 3 + 2 = 5. Save the cheaper 2.",
+          "For stone 3, reuse costs 3 and 2 for its two possible predecessors and add its landing fee 5. This gives 7. For stone 4, reuse costs 2 and 7, then add 1. This gives 3.",
+          "The cheapest route to stone 4 uses the cheapest route to its chosen predecessor. Any more expensive route to the same predecessor would only raise the final cost. Fill n states with two comparisons each in O(n) time. Store O(n) costs or keep just the last two for O(1) extra space when only the final answer matters.",
+          "If one index cannot describe what remains, add another dimension. In the common-subsequence problem, both string prefix lengths change. Fill the grid so the smaller prefixes above, to the left, and diagonally above-left are ready before the current cell."
         ],
         "check": {
           "question": "Landing fees are [0, 3, 2, 5, 1]. The costs to reach positions 2 and 3 are 2 and 7. What is the minimum cost to reach 4, and which position is the last jump from?",
@@ -8207,5 +8325,5 @@
       }
     }
   ],
-  "featuredTopicId": "binary-search"
+  "featuredTopicId": "dynamic-programming"
 }

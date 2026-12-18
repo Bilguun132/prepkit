@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-17T08:05:40+08:00",
+  "lastUpdated": "2026-12-18T08:04:58+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -7269,6 +7269,171 @@
         ],
         "verify": "Race reservations for 10 and 5 against a balance of 12 and verify only one succeeds. Race cancellation against departure, replay a six-unit package from two devices, and drop a response after commit. Check source, transit, and destination totals against the movement log."
       }
+    },
+    "online-chess-game": {
+      "intro": "Serialize changes to each game at the authoritative database, derive live updates from committed events, and enforce the active player’s deadline on the server.",
+      "sections": [
+        {
+          "title": "Scope a timed two-player game",
+          "body": "Players enter an existing game, submit legal moves, resign, and recover their current game after reconnecting. Give each player five minutes initially, with no increment. For this casual mode, define a timeout as a loss and support checkmate and stalemate. Draw claims, rated play, cheating detection, and matchmaking remain outside the example. The server processing time under the game lock determines whether a move meets its deadline. Clarify the rule up front because network and queue delays can consume a player’s clock."
+        },
+        {
+          "title": "Store the board and accept one change at a time",
+          "body": "Store the participants, side to move, board state with castling and en passant rights, remaining clock values, active deadline, sequence number, and result in PostgreSQL. Keep an append-only game event history and a request receipt for each accepted change. Use a tested chess rules engine to validate the move. When a request arrives, authenticate the participant, lock the game row, check any existing receipt, and verify the expected sequence and side. Verify the deadline using the database clock sampled after locking. Apply the same deadline and terminal-status checks to resignation. The same transaction writes the updated game, its next event number, and an outbox event. A retry looks up the receipt first and rejects reuse of that request ID with different input. Two competing moves cannot both use the same previous game state."
+        },
+        {
+          "title": "Manage the clock and settle timeout races",
+          "body": "When White starts with 300 seconds and makes an accepted move 12 seconds later, White has 288 seconds left. Freeze that value and set Black’s deadline to the accepted move time plus Black’s remaining 300 seconds. Clients animate their clocks from the server timestamp and deadline. The server alone adjudicates the result. If the displayed clock reaches zero while a timer is pending, show an awaiting-result state until the server confirms the outcome. Persist an index of active game deadlines and let a worker periodically scan due games. The worker locks the game row, checks its current state and deadline again, and writes the timeout as a game event only if still due. At or after the deadline, the move loses the race. An older scheduled timeout becomes harmless after a timely move changes the deadline. Monitor clock synchronization and queue latency. Pause adjudication during detected clock faults until the authoritative clock is restored."
+        },
+        {
+          "title": "Deliver moves and recover missed updates",
+          "body": "After commit, the outbox relay publishes the game ID and sequence through Redis Pub/Sub. WebSocket gateways fan the notification out to authenticated players. The client applies committed events in sequence and ignores repeats. If sequence 9 follows sequence 7, fetch events after 7 from the game API, or fetch a full snapshot. On connect, subscribe first and then fetch the snapshot, buffering events while the snapshot arrives. Reconcile buffered events against the snapshot sequence. Redis Pub/Sub can lose messages when a subscriber disconnects. Send periodic authoritative sequence checks so a lost last event is also detectable. Keep the game row and event history in PostgreSQL as authoritative state."
+        },
+        {
+          "title": "Scale independent games and test failures",
+          "body": "Most games use a single small row and a few writes each minute. Scale gateways with the number of open sockets and partition database workload by game ID when measured load requires it. Keep every command for a game on the same writer shard. If the deadline worker restarts, it can scan the persistent deadlines again. Test two simultaneous moves based on the same sequence, a retry after a lost commit response, a timely move racing a timer, and a reconnect with dropped notifications. Replay the committed history to check the board, side to move, and result, and verify that client timing cannot change the server’s accepted event sequence."
+        }
+      ],
+      "board": [
+        {
+          "title": "Submit and broadcast a legal move",
+          "steps": [
+            {
+              "name": "Player client",
+              "detail": "Sends a move, the expected game sequence, and its stable request ID."
+            },
+            {
+              "name": "Game API",
+              "detail": "Authenticates the player and locks the current game row.",
+              "stackIds": [
+                "game-db"
+              ]
+            },
+            {
+              "name": "Game rules and clock check",
+              "detail": "Verifies the side to move, legality, and deadline."
+            },
+            {
+              "name": "Game database",
+              "detail": "Commits the next board, clock values, numbered event, and outbox.",
+              "stackIds": [
+                "game-db"
+              ]
+            },
+            {
+              "name": "Outbox relay and WebSocket gateways",
+              "detail": "Publish the committed event to both players.",
+              "stackIds": [
+                "live-notifications"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Settle a timeout",
+          "steps": [
+            {
+              "name": "Deadline worker",
+              "detail": "Scans persisted deadlines for games due for an outcome.",
+              "stackIds": [
+                "game-db"
+              ]
+            },
+            {
+              "name": "Game transaction",
+              "detail": "Locks the game, rechecks deadline and status, and commits the result when due.",
+              "stackIds": [
+                "game-db"
+              ]
+            },
+            {
+              "name": "WebSocket gateways",
+              "detail": "Notify connected players of the committed game result.",
+              "stackIds": [
+                "live-notifications"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Reconnect after a lost update",
+          "steps": [
+            {
+              "name": "Player client",
+              "detail": "Reconnects with the last applied sequence or asks for a snapshot."
+            },
+            {
+              "name": "Game API",
+              "detail": "Loads the missing events or authoritative snapshot with the current sequence.",
+              "stackIds": [
+                "game-db"
+              ]
+            },
+            {
+              "name": "Player client",
+              "detail": "Applies missing events in order and reconciles buffered live updates."
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "game-db",
+          "name": "PostgreSQL game rows and event history",
+          "role": "Stores the authoritative board, clock deadline, result, move history, and outbox.",
+          "reason": "Row locks make concurrent changes to a game wait for the current transaction. A unique sequence and a committed request receipt give the player a recoverable ordered record.",
+          "tradeoff": "Each game serializes writes. Store deadlines durably and bound transaction duration so database queue delay does not dominate the clock.",
+          "highlight": true
+        },
+        {
+          "id": "live-notifications",
+          "name": "Redis Pub/Sub and WebSockets",
+          "role": "Distributes lightweight committed-game notifications to connected players.",
+          "reason": "Pub/Sub quickly fans messages out to gateways that have subscribed. WebSockets keep an active connection for updating the board.",
+          "tradeoff": "Pub/Sub has at-most-once delivery. Lost messages and duplicate publications after an outbox retry require sequence reconciliation against the database.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Submit legal moves, resign, settle a timeout, receive live game updates, and reconnect.",
+        "constraints": "One authoritative board and result per game. A move must match the current sequence, participant, legal position, and server deadline. Players may retry or disconnect.",
+        "outOfScope": "Matchmaking, competitive rating, draw claims, cheating detection, and compensating for network latency.",
+        "entities": "Game ID, players, board and rules state, side to move, remaining clocks, active deadline, game event sequence, request receipt, outbox entry.",
+        "interfaces": [
+          {
+            "call": "POST /games/{id}/moves",
+            "purpose": "Attempt a move at the expected sequence and return its committed event or rejection."
+          },
+          {
+            "call": "POST /games/{id}/resign",
+            "purpose": "Adjudicate a player resignation under the same game lock."
+          },
+          {
+            "call": "GET /games/{id}",
+            "purpose": "Return the snapshot, sequence, server time, and deadline."
+          },
+          {
+            "call": "GET /games/{id}/events?after=",
+            "purpose": "Replay missed game events in sequence."
+          },
+          {
+            "call": "WS /games/{id}/live",
+            "purpose": "Receive committed updates while connected."
+          }
+        ],
+        "baseline": "Validate each command against the locked authoritative game row. Commit the new board, event and clock together. Publish the numbered event to WebSocket gateways and let clients recover missing events by sequence.",
+        "deepDives": [
+          {
+            "question": "What if a move and the timeout worker reach the database together?",
+            "response": "Both lock the same game row. Sample the server clock after acquiring the lock. A legal move before its deadline advances the game and changes the active deadline. Once due, no later move is accepted. A timer then records the timeout once. This defines a deterministic outcome, with server queue time included in the clock rule."
+          },
+          {
+            "question": "What if a player reconnects after missing several moves or the final result?",
+            "response": "Use the persisted game event number. Fetch missing events from the database or a snapshot if the gap is large. Subscribe to live updates while loading it and ignore events already covered by the snapshot. Periodic revision checks catch a lost last notification. This keeps Pub/Sub lightweight while making recovery depend on durable state."
+          }
+        ],
+        "verify": "Race two commands at one sequence, race a move around the deadline, crash the deadline worker, replay an accepted request, and drop live update messages. Assert the event history has one order and reconstructs the committed board and result."
+      }
     }
   },
   "systems": [
@@ -7958,53 +8123,109 @@
         "Explain why competing reservations cannot oversell the source and why retries cannot count a package twice.",
         "Describe how you would reconcile inventory and investigate a package that never arrives."
       ]
+    },
+    {
+      "id": "online-chess-game",
+      "title": "Design an online chess game service",
+      "topic": "Authoritative moves, server-owned clocks, and reconnect recovery",
+      "tag": "Advanced",
+      "scenario": "Two players compete in a timed online chess game. They submit moves over a network that may drop messages, and either player can reconnect. The service must maintain one board, enforce turn order and deadlines, and agree on the game result.",
+      "guide": [
+        "Define how a move is accepted, which clock is authoritative, and how a timeout races a move.",
+        "Trace a legal move from the player to the opponent and through the durable game record.",
+        "Explain how disconnected players catch up without applying the same move twice.",
+        "Describe how you would recover expired games after a timer worker crashes."
+      ]
     }
   ],
   "trend": {
-    "title": "Use agent budget warnings to review remaining work",
-    "intro": "The December 16 OpenAI Go SDK release adds a typed event for an Agents API session crossing a spending threshold. It can arrive during a turn and includes the crossed percentage and the limit recorded at that time. The stream continues after this warning. The API uses a separate budget-reached event for a pause.",
+    "title": "Recalibrate routing thresholds when an agent classifier changes",
+    "intro": "Google’s ADK Python 2.17.0 release on December 17 changes the default Gemini Decisions classifier model to gemini-decision-2. It also supports batching questions. A score threshold that worked with the previous classifier can select a different branch after the upgrade, even when the workflow code stays the same.",
     "points": [
       {
-        "title": "Keep the turn running and update the spending view",
-        "text": "Read the warning as progress, retain the event ID, and show the reported threshold. Apply notifications at most once per event even if the stream replays it. A jump can emit only the highest newly crossed threshold, so a warning for a higher percentage should also trigger any applicable lower-threshold policy that has yet to run."
+        "title": "Version the routing decision",
+        "text": "Record the classifier model, question or rubric version, and thresholds with your workflow version. Choose an explicit model where the provider supports that choice. The ADK release describes setting gemini-decision-1 explicitly for workloads that still depend on its tuned thresholds. Plan and test the later migration."
       },
       {
-        "title": "Decide which work can still start",
-        "text": "Use the warning at the next checkpoint you control. Estimate the cost of the remaining steps before dispatching another expensive model call, and ask the user to narrow or approve work when your task policy requires it. Keep application spend policy and usage for external tools in your own records. A provider warning reflects recorded session spend and can arrive after work has started."
+        "title": "Measure the decisions that matter",
+        "text": "For a support triage workflow, label representative urgent and routine requests, including ambiguous cases. Replay the same examples through the old and new classifiers. Compare route choices, missed urgent cases, unnecessary escalations, and latency. Sweep candidate thresholds on tuning data, then measure the selected threshold on held-out data. Keep authorization and business eligibility checks deterministic when the route controls consequential actions."
       },
       {
-        "title": "Test the warning and pause separately",
-        "text": "Stub a stream with a warning followed by continued output, a replay of the same event, and a jump across multiple warning thresholds. Verify the turn stays active and duplicate notifications are suppressed. Exercise a budget-reached event separately so the interface shows the paused state and retains the task checkpoint."
+        "title": "Test how you deploy the classifier",
+        "text": "Exercise the old and new routes side by side without triggering real actions. If batching questions, compare the decisions and latency with the individual calls under the same model and examples. Promote the model, threshold, and graph configuration together and monitor the route distribution and error cases after deployment."
       }
     ],
-    "sourceTitle": "OpenAI Go SDK · v4.10.0 release",
-    "sourceUrl": "https://github.com/openai/openai-go/releases/tag/v4.10.0",
-    "readingTitle": "OpenAI Go SDK · Session budget event schema and tests",
-    "readingUrl": "https://github.com/openai/openai-go/commit/9286947",
-    "readingSummary": "Documents the threshold snapshot, behavior when spend crosses multiple thresholds, and how the typed warning differs from the budget pause.",
+    "sourceTitle": "Google ADK Python · v2.17.0",
+    "sourceUrl": "https://github.com/google/adk-python/releases/tag/v2.17.0",
+    "readingTitle": "Google ADK · Classifier default model change",
+    "readingUrl": "https://github.com/google/adk-python/commit/56beb33",
+    "readingSummary": "Documents the new default and the option to retain the previous explicit model or tune the thresholds for the new classifier.",
     "sources": [
       {
-        "title": "OpenAI Go SDK v4.10.0 (December 16)",
-        "url": "https://github.com/openai/openai-go/releases/tag/v4.10.0",
-        "note": "Ships support for the agent session budget warning event."
+        "title": "Google ADK Python 2.17.0 (December 17)",
+        "url": "https://github.com/google/adk-python/releases/tag/v2.17.0",
+        "note": "Introduces batched classification questions and changes the classifier default model."
       },
       {
-        "title": "OpenAI SDK budget event schema and streaming tests",
-        "url": "https://github.com/openai/openai-go/commit/9286947",
-        "note": "Defines the emitted fields, threshold jump behavior, and warning versus pause semantics for this API."
+        "title": "ADK classifier model change and tests",
+        "url": "https://github.com/google/adk-python/commit/56beb33",
+        "note": "Explains the default on the two backends and calls out the effect on previously tuned thresholds."
       },
       {
-        "title": "LangGraph 1.3.4 release",
-        "url": "https://github.com/langchain-ai/langgraph/releases/tag/1.3.4",
-        "note": "Lists the step-timeout deprecation and recent checkpoint package versions."
+        "title": "Google ML Crash Course · Thresholds and the confusion matrix",
+        "url": "https://developers.google.com/machine-learning/crash-course/classification/thresholding",
+        "note": "Explains how a classification threshold trades missed positives against false alerts."
       }
     ],
-    "reviewSummary": "Reviewed the December 16 SDK release and its budget event schema and compared recent LangGraph runtime changes. The new signal supports an in-turn budget checkpoint and is distinct from reporting cost after a task. Its documented semantics apply to provider-recorded session spend. Remaining-work estimates and external tool costs still depend on the application.",
-    "reviewed": "2026-12-17",
-    "updated": "2026-12-17"
+    "reviewSummary": "Reviewed the December 17 ADK release, its model-default change and guide updates, and the classification threshold reference. The change adds a concrete routing regression test to the earlier deployment and evaluation guidance. The sources document the default and the need to retune. They do not establish which threshold works for a specific workflow or the gains from batching.",
+    "reviewed": "2026-12-18",
+    "updated": "2026-12-18"
   },
-  "featuredSystemId": "warehouse-inventory-transfer",
+  "featuredSystemId": "online-chess-game",
   "trendHistory": [
+    {
+      "title": "Use agent budget warnings to review remaining work",
+      "intro": "The December 16 OpenAI Go SDK release adds a typed event for an Agents API session crossing a spending threshold. It can arrive during a turn and includes the crossed percentage and the limit recorded at that time. The stream continues after this warning. The API uses a separate budget-reached event for a pause.",
+      "points": [
+        {
+          "title": "Keep the turn running and update the spending view",
+          "text": "Read the warning as progress, retain the event ID, and show the reported threshold. Apply notifications at most once per event even if the stream replays it. A jump can emit only the highest newly crossed threshold, so a warning for a higher percentage should also trigger any applicable lower-threshold policy that has yet to run."
+        },
+        {
+          "title": "Decide which work can still start",
+          "text": "Use the warning at the next checkpoint you control. Estimate the cost of the remaining steps before dispatching another expensive model call, and ask the user to narrow or approve work when your task policy requires it. Keep application spend policy and usage for external tools in your own records. A provider warning reflects recorded session spend and can arrive after work has started."
+        },
+        {
+          "title": "Test the warning and pause separately",
+          "text": "Stub a stream with a warning followed by continued output, a replay of the same event, and a jump across multiple warning thresholds. Verify the turn stays active and duplicate notifications are suppressed. Exercise a budget-reached event separately so the interface shows the paused state and retains the task checkpoint."
+        }
+      ],
+      "sourceTitle": "OpenAI Go SDK · v4.10.0 release",
+      "sourceUrl": "https://github.com/openai/openai-go/releases/tag/v4.10.0",
+      "readingTitle": "OpenAI Go SDK · Session budget event schema and tests",
+      "readingUrl": "https://github.com/openai/openai-go/commit/9286947",
+      "readingSummary": "Documents the threshold snapshot, behavior when spend crosses multiple thresholds, and how the typed warning differs from the budget pause.",
+      "sources": [
+        {
+          "title": "OpenAI Go SDK v4.10.0 (December 16)",
+          "url": "https://github.com/openai/openai-go/releases/tag/v4.10.0",
+          "note": "Ships support for the agent session budget warning event."
+        },
+        {
+          "title": "OpenAI SDK budget event schema and streaming tests",
+          "url": "https://github.com/openai/openai-go/commit/9286947",
+          "note": "Defines the emitted fields, threshold jump behavior, and warning versus pause semantics for this API."
+        },
+        {
+          "title": "LangGraph 1.3.4 release",
+          "url": "https://github.com/langchain-ai/langgraph/releases/tag/1.3.4",
+          "note": "Lists the step-timeout deprecation and recent checkpoint package versions."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 16 SDK release and its budget event schema and compared recent LangGraph runtime changes. The new signal supports an in-turn budget checkpoint and is distinct from reporting cost after a task. Its documented semantics apply to provider-recorded session spend. Remaining-work estimates and external tool costs still depend on the application.",
+      "reviewed": "2026-12-17",
+      "updated": "2026-12-17"
+    },
     {
       "title": "Report the reason an agent turn failed after retries",
       "intro": "The December 15 Hermes Agent canary adds a structured provider failure reason to its turn-end hook. The final record can distinguish a rate limit, a billing problem, or another provider failure once the turn stops. Keep this outcome separate from the errors of individual attempts so a recovered turn counts as a success.",
