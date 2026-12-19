@@ -2535,11 +2535,12 @@
       "id": "heaps",
       "title": "Heaps and top K",
       "subtitle": "Keep the next item you need at the root.",
-      "summary": "A min-heap keeps its smallest item at index 0. Use it to pick the next smallest item or to track the weakest item among the best K.",
+      "summary": "A heap keeps one priority value easy to access. A min-heap exposes the smallest item and a max-heap exposes the largest. This helps with choosing the next item, keeping the best K values, and tracking the middle of a changing collection.",
       "principles": [
         "A heap guarantees order between parents and children. Only the root is guaranteed to be the smallest in a min-heap.",
         "For the K largest values or scores, keep at most K entries in a min-heap. The root is the weakest retained entry.",
-        "For sorted merging, keep each list’s first unmerged node in the heap. After taking a node, add its successor from that same list."
+        "For sorted merging, keep each list’s first unmerged node in the heap. After taking a node, add its successor from that same list.",
+        "Two heaps can keep the two halves of a stream balanced. Put the largest value of the lower half and the smallest value of the upper half at their respective roots."
       ],
       "conceptFrames": {
         "items": [
@@ -2656,7 +2657,8 @@
               "Count occurrences in a map: 7 appears once, 6 three times, and 4 four times.",
               "Store (count, value) pairs. Add (1, 7) and (3, 6) to fill the heap.",
               "Compare the count of 4 with the root’s count. Four beats one, so replace (1, 7) with (4, 4).",
-              "Return the values attached to the two retained counts. The problem accepts either order."
+              "Return the values attached to the two retained counts. The problem accepts either order.",
+              "Quick check. If K = 1, which value remains? Value 4. Its count of four is greater than each other count."
             ],
             "whyItWorks": "After each distinct value is considered, the heap holds up to K of the highest counts seen. Once full, a candidate can enter the best K only by beating the smallest retained count. This example has no tie for the final spot.",
             "cost": "Expected O(n + m log(K + 1)) time for n input values and m distinct values, using a hash map for counts. The count map and heap use O(m + K) extra space.",
@@ -2731,7 +2733,8 @@
               "Add 4, 1, and 7 to fill the heap. The root is 1.",
               "Read the second 7. It beats 1, so replace the root. The kept items are 4, 7, and 7.",
               "Read 3. It is below the new root 4, so skip it.",
-              "Read 8 and replace 4. The retained items are 7, 7, and 8. Return the root, 7."
+              "Read 8 and replace 4. The retained items are 7, 7, and 8. Return the root, 7.",
+              "Quick check. What if K = 2? The two largest items are 8 and 7, so the second-largest value is 7."
             ],
             "whyItWorks": "Once the heap fills, every item outside it is no larger than its root. An item that beats the root replaces it and restores the K best items. The root is therefore ranked Kth after all items arrive.",
             "cost": "O(n log(K + 1)) time when processing n numbers with individual heap operations, and O(K) extra space.",
@@ -2818,11 +2821,100 @@
               "Put the first node of each nonempty list into the heap. Use (value, list ID, node) so equal values are ordered by list ID.",
               "Pop A’s 1, append it, and add A’s 4. Pop B’s 1 and add B’s 3.",
               "Pop C’s 2 and add C’s 6. The head candidates are now B’s 3, A’s 4, and C’s 6.",
-              "Pop each of 3, 4, and 6 in order. Those lists are exhausted, so add no successors. The output is complete when the heap empties."
+              "Pop each of 3, 4, and 6 in order. Those lists are exhausted, so add no successors. The output is complete when the heap empties.",
+              "Quick check. If list B is empty, what changes? Put only A’s and C’s first nodes in the heap. The output is 1→2→4→6."
             ],
             "whyItWorks": "The first remaining node is the smallest remaining node in its own list. The smallest of all such heads must therefore be the smallest item that has not been emitted.",
             "cost": "O(K + N log(K + 1)) time for K lists and N total nodes if their initial heads are heapified. The heap holds at most K entries and takes O(K) extra space.",
             "pitfall": "In Python, use a comparable list ID to break ties instead of letting heapq compare two ListNode objects. Save a popped node’s successor before changing links and skip empty lists."
+          }
+        },
+        {
+          "title": "Find Median from Data Stream",
+          "number": 295,
+          "url": "https://leetcode.com/problems/find-median-from-data-stream/",
+          "difficulty": "Hard",
+          "prompt": "Support adding one number at a time and querying the median of all numbers received so far.",
+          "why": "Separate the lower half of the values from the upper half. Keep the lower half’s maximum and the upper half’s minimum easy to find, and balance their sizes as each number arrives.",
+          "walkthrough": {
+            "input": "Add the values [5, 1, 9, 2, 2] in order and query the median after each addition.",
+            "output": "[5, 3, 5, 3.5, 2]",
+            "steps": [
+              "Use a max-heap L for the lower half of the values and a min-heap R for the upper half. Every value in L must be at most every value in R. Keep L the same size as R or one larger. In Python you can implement L with heapq by pushing negative values and negating the root to read its original value.",
+              "If L is empty or the new value is at most max(L), push it into L. Otherwise push it into R. Move max(L) to R if L has two more values than R. If R has more values than L, move min(R) to L. These moves keep both halves ordered and balanced.",
+              "Add 5 to L. L has one value, so the median is 5. Add 1 to L, which now has two values while R is empty. Move its maximum 5 to R. L = [1] and R = [5]. The median is (1 + 5) / 2 = 3.",
+              "Add 9 to R. R now has two values while L has one. Move R’s minimum 5 to L. L contains 1 and 5, R contains 9, and the median is L’s maximum 5.",
+              "Add 2 to L. Move its maximum 5 to R to rebalance. L contains 1 and 2, and R contains 5 and 9. The median is (2 + 5) / 2 = 3.5. Add another 2 to L, so L has three and R has two. The median is L’s maximum 2.",
+              "Quick check. What happens if the next value is 10? It goes to R. Both halves now have three values. The middle values are 2 and 5, giving median 3.5."
+            ],
+            "whyItWorks": "Inserting on the appropriate side preserves the order between the halves. Rebalancing moves a boundary value across, so it still preserves that order. The size rule means the largest value in L is the single middle value for an odd count. With an even count, the two roots are the adjacent middle values.",
+            "cost": "Adding one value takes O(log n) time with at most a constant number of heap operations for n values so far. Reading the median peeks at one or two roots in O(1) time. The two heaps together store O(n) values.",
+            "pitfall": "The lower root must expose the largest of the lower values. Keep duplicate values and remember to undo negation if using a min-heap to simulate a max-heap."
+          },
+          "visual": {
+            "items": [
+              5,
+              1,
+              9,
+              2,
+              2
+            ],
+            "frames": [
+              {
+                "active": [
+                  0
+                ],
+                "state": "L [5], R []. Median 5",
+                "caption": "The tiles show incoming values. The two halves in the state are displayed in sorted order for readability. Start by putting 5 in L."
+              },
+              {
+                "active": [
+                  1
+                ],
+                "state": "Before balance: L [1, 5], R []",
+                "caption": "The next value is below 5, so add it to L. The lower half now has too many values."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "L [1], R [5]. Median 3",
+                "caption": "Move the lower maximum 5 to R. The heaps have the same size, so average their two roots."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "L [1, 5], R [9]. Median 5",
+                "caption": "Add 9 to R and rebalance by moving its minimum 5 across to L. The middle value is 5."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "L [1, 2], R [5, 9]. Median 3.5",
+                "caption": "Add 2 to L and move its maximum 5 to R. The roots are 2 and 5."
+              },
+              {
+                "active": [
+                  4
+                ],
+                "state": "L [1, 2, 2], R [5, 9]. Median 2",
+                "caption": "The repeated 2 goes to L. It may contain one extra value, so keep it and read its maximum."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  4
+                ],
+                "state": "Medians [5, 3, 5, 3.5, 2]",
+                "caption": "Every value was retained, the halves stayed ordered, and each query used only their sizes and roots."
+              }
+            ]
           }
         }
       ],
@@ -2844,13 +2936,22 @@
           {
             "term": "Sift up or down",
             "definition": "Move a changed item along parent-child links until the heap rule holds again."
+          },
+          {
+            "term": "Max-heap",
+            "definition": "A heap with the largest value at the root. With Python’s min-heap operations you can store negated numbers to make the largest original value come out first."
+          },
+          {
+            "term": "Median",
+            "definition": "The middle value after ordering all values. With an even count, average the two middle values."
           }
         ],
         "steps": [
-          "Decide what belongs at the root. For a fixed-size heap of the K highest scores, put the weakest retained score at the root. For a sorted merge, put the smallest available head there.",
-          "To insert a value, append it at the end and swap it with its parent while it is smaller. An item moves through at most the height of the tree.",
-          "To remove the minimum, save the root and move the last value to the root slot. If any children are smaller, swap with the smaller child and continue downward.",
-          "For a Top K scan, fill the heap to K. Replace the root only when a new candidate beats it. In Python, use heap[0] to inspect the root and heapq.heapreplace after the comparison."
+          "Decide which item you must inspect quickly. For the K largest scores, put the weakest retained score at the root. For a sorted merge, put the smallest available head at the root.",
+          "To insert 1 into the min-heap array [2, 5, 7], append it at index 3. Its parent is at index (3 − 1) // 2 = 1. Swap 1 with 5, then swap 1 with its new parent 2. The heap array becomes [1, 2, 7, 5].",
+          "To remove 1, move the last value 5 into the root. Swap with the smaller child 2. The heap [2, 5, 7] is valid again.",
+          "With n items the height of a heap is O(log n), so pushing or removing one item takes O(log n) time. Peeking at the root is O(1), and storing the heap takes O(n) space.",
+          "For a Top K scan, fill the heap to K. Replace its root only when a new candidate beats the root. For a stream median, keep two heaps instead of limiting their size to K. A max-heap for the lower half and a min-heap for the upper half expose the middle values."
         ],
         "check": {
           "question": "Your min-heap holds the three largest scores seen so far: [4, 9, 6]. What happens when 7 arrives? Which score is third-largest now?",
@@ -8325,5 +8426,5 @@
       }
     }
   ],
-  "featuredTopicId": "dynamic-programming"
+  "featuredTopicId": "heaps"
 }

@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-18T08:04:58+08:00",
+  "lastUpdated": "2026-12-19T08:00:58+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -7434,6 +7434,185 @@
         ],
         "verify": "Race two commands at one sequence, race a move around the deadline, crash the deadline worker, replay an accepted request, and drop live update messages. Assert the event history has one order and reconstructs the committed board and result."
       }
+    },
+    "grounded-document-question-answering": {
+      "intro": "Retrieve permitted passages from a versioned corpus, then generate an answer backed by evidence IDs. Check the returned citations and the current access to the entire supplied context before releasing the answer.",
+      "sections": [
+        {
+          "title": "Scope the answer and its evidence",
+          "body": "Employees ask a question about currently published internal text documents, receive a short answer with citations, or learn that the available evidence is insufficient. Administrators can add, update, or revoke access to documents. A citation points to a document ID, content version, and passage location. Start with bounded text documents and an approved model environment for internal content. Conversation memory, document editing, web search, and actions on external tools are outside the case."
+        },
+        {
+          "title": "Build versioned retrieval data",
+          "body": "Store published documents, versions, body text, ACLs, and job records in PostgreSQL. An ACL is the list of users or groups allowed to read a document. Commit an update and its indexing job together. A worker divides the pinned text version into overlapping chunks while retaining passage offsets. Compute an embedding, a vector of numbers used to estimate semantic similarity, for each chunk with a named model version. Store chunks and vectors under the document version and chunk ID. On retry, upsert the same records. Mark that version ready in a transaction only after all expected chunks are present. When a new text version is published, remove the old one from eligibility until the new one is ready. The vectors and text chunks can be rebuilt from the authoritative corpus."
+        },
+        {
+          "title": "Retrieve and generate using the same evidence",
+          "body": "Authenticate the employee, embed the question with the same embedding model, and retrieve from current, ready document versions in their workspace that the user can read. Start with exact vector distance over the allowed set. Limit the number and size of passages so context fits within the model’s input budget. Give each passage a stable evidence ID and include only that passage text, source metadata, and the question. Ask the model for statements with supporting evidence IDs or a missing-evidence outcome. Pass documents as evidence text and keep the model’s tools disabled for this read-only task. The application decides which source IDs and text it may use. For example, a current equipment-loan policy may specify a 14-day return period. Assign its retrieved passage evidence ID P7, then require the answer about the loan period to cite P7."
+        },
+        {
+          "title": "Validate the answer and handle changing access",
+          "body": "Use a structured output schema for statements and cited IDs. Handle incomplete output and refusals explicitly. Verify that each cited ID belongs to the supplied context and that its source version and passage location are valid. The schema and ID checks confirm the source reference. Evaluate whether the passage actually supports the statement as an additional quality check. Before releasing the answer, recheck current access and version eligibility for every passage sent to the generator, including any uncited passage. If a document changed or was revoked during generation, discard the draft and rerun with fresh permitted context or return an unavailable result. Define authorization as of that final check, and reauthorize any later citation fetch. Avoid a shared cache of generated answers in this baseline."
+        },
+        {
+          "title": "Scale retrieval and evaluate the two stages",
+          "body": "Measure retrieval latency, the fraction of labeled questions whose supporting passage lands in the top K, and whether the generated answer is supported by those passages. When exact retrieval is too expensive for large corpora, consider a pgvector HNSW approximate index. Its graph trades recall for speed, and filters can reduce the number of eligible results returned. Compare against the exact baseline and partition by workspace if it helps. Keep the authorization gate regardless of the index. Add a labeled set of answerable, unanswerable, and access-restricted questions. Verify the retriever finds the evidence, then evaluate the answer’s claims and citations using that fixed evidence. Measure end-to-end latency and model usage separately."
+        }
+      ],
+      "board": [
+        {
+          "title": "Index a published document version",
+          "steps": [
+            {
+              "name": "Document administrator",
+              "detail": "Publishes the text and current access rules."
+            },
+            {
+              "name": "Document catalog",
+              "detail": "Commits the new version and indexing job.",
+              "stackIds": [
+                "catalog"
+              ]
+            },
+            {
+              "name": "Indexing worker",
+              "detail": "Chunks the exact version and computes versioned embeddings.",
+              "stackIds": [
+                "vectors"
+              ]
+            },
+            {
+              "name": "Retrieval index",
+              "detail": "Makes the complete indexed version eligible for queries.",
+              "stackIds": [
+                "catalog",
+                "vectors"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Answer a question with evidence",
+          "steps": [
+            {
+              "name": "Employee",
+              "detail": "Submits a question in their workspace."
+            },
+            {
+              "name": "Retrieval API",
+              "detail": "Finds allowed, current passages and labels them with evidence IDs.",
+              "stackIds": [
+                "catalog",
+                "vectors"
+              ]
+            },
+            {
+              "name": "Answer generator",
+              "detail": "Produces structured claims with citation IDs or reports insufficient evidence.",
+              "stackIds": [
+                "generation"
+              ]
+            },
+            {
+              "name": "Answer validator",
+              "detail": "Checks citation IDs, versions, and current access to all supplied passages.",
+              "stackIds": [
+                "catalog",
+                "generation"
+              ]
+            },
+            {
+              "name": "Employee",
+              "detail": "Receives the validated answer and can open authorized citations."
+            }
+          ]
+        },
+        {
+          "title": "Handle document updates or revoked access",
+          "steps": [
+            {
+              "name": "Document administrator",
+              "detail": "Publishes a change or revokes access in the catalog.",
+              "stackIds": [
+                "catalog"
+              ]
+            },
+            {
+              "name": "Answer validator",
+              "detail": "Rejects an in-flight draft that used newly ineligible evidence.",
+              "stackIds": [
+                "catalog"
+              ]
+            },
+            {
+              "name": "Retrieval API",
+              "detail": "Retries with current eligible passages or reports missing evidence.",
+              "stackIds": [
+                "catalog",
+                "vectors"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "catalog",
+          "name": "PostgreSQL document catalog and permissions",
+          "role": "Authoritative versions, text, access rules, and indexing jobs.",
+          "reason": "Transactions keep version publication and its job together. Current permission and version checks can gate context selection and the released answer.",
+          "tradeoff": "Document ingestion and permission reads share resources. Bound document size and recheck access from authoritative state even if the retrieval index lags.",
+          "highlight": true
+        },
+        {
+          "id": "vectors",
+          "name": "pgvector exact search and HNSW indexes",
+          "role": "Stores derived passage embeddings and searches by vector distance.",
+          "reason": "Exact search gives an initial nearest-neighbor baseline. HNSW reduces candidate search time for larger corpora while permitting recall measurement against exact search.",
+          "tradeoff": "Approximate search can miss relevant passages and filtering can reduce the eligible result count. Vectors from incompatible embedding versions require separate indexes or re-embedding.",
+          "highlight": true
+        },
+        {
+          "id": "generation",
+          "name": "OpenAI Responses API with Structured Outputs",
+          "role": "Generates a structured answer from supplied, identified evidence.",
+          "reason": "On supported configurations, a completed non-refusal output can conform to the requested JSON schema. Stable citation fields are easy for the application to check.",
+          "tradeoff": "Generation adds latency and can make unsupported statements even with valid citation IDs. Handle refusals and interrupted output, and evaluate support by evidence.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Publish and update internal text documents, ask questions, return cited answers, and open the source passages.",
+        "constraints": "Limit retrieval to permitted current document versions. Generated answers use bounded supplied context and require citation validation. Missing evidence can lead to abstention.",
+        "outOfScope": "External actions, arbitrary web sources, multi-turn memory, and document editing.",
+        "entities": "Workspace, user, document, published version, ACL, chunk and offsets, embedding model version, evidence ID, answer claim.",
+        "interfaces": [
+          {
+            "call": "PUT /documents/{id}",
+            "purpose": "Publish a new text version and schedule indexing."
+          },
+          {
+            "call": "POST /questions",
+            "purpose": "Retrieve permitted passages and return a validated, cited answer or insufficient-evidence status."
+          },
+          {
+            "call": "GET /documents/{id}/versions/{v}/passages/{id}",
+            "purpose": "Fetch a source passage after checking current access and eligibility."
+          }
+        ],
+        "baseline": "Pin document versions for indexing and build derived chunk embeddings. For each question, retrieve a bounded authorized context, generate claims with evidence IDs, and validate the citations and source access before returning.",
+        "deepDives": [
+          {
+            "question": "How do you improve retrieval speed without silently losing the evidence that matters?",
+            "response": "Start with exact vector search over eligible chunks and measure support-passage recall at K. Add HNSW only if latency warrants it. It can miss neighbors, particularly when filters restrict the eligible set, so tune the index and compare against the exact baseline. Authorization still checks the authoritative catalog."
+          },
+          {
+            "question": "What if the model cites an invented ID or a document is revoked during generation?",
+            "response": "Validate IDs against the actual context. Recheck permission and version eligibility for all passages sent. If a check fails, discard the draft and retry with current context. Valid citation IDs show where the model points, while a separate support evaluation measures whether the statement follows from the evidence."
+          }
+        ],
+        "verify": "Use labeled questions with supporting passages, absent evidence, and restricted documents. Compare approximate retrieval with the exact baseline, score claim support using fixed context, and revoke a source mid-generation to check that its draft is withheld."
+      }
     }
   },
   "systems": [
@@ -8136,53 +8315,114 @@
         "Explain how disconnected players catch up without applying the same move twice.",
         "Describe how you would recover expired games after a timer worker crashes."
       ]
+    },
+    {
+      "id": "grounded-document-question-answering",
+      "title": "Design a document question-answering service",
+      "topic": "Retrieval-augmented generation, evidence provenance, and access control",
+      "tag": "Advanced",
+      "scenario": "Employees ask questions about their organization’s internal documents. The service retrieves relevant passages, generates a cited answer, and reports when the evidence is insufficient. It must respect document access and handle files that change while an answer is being prepared.",
+      "guide": [
+        "Define which documents an employee can use and what a cited answer promises.",
+        "Trace one document version through chunking, embedding, and retrieval.",
+        "Explain how the generator gets context, how citations are verified, and how access changes affect publication.",
+        "Describe how to test retrieval quality separately from answer quality."
+      ]
     }
   ],
   "trend": {
-    "title": "Recalibrate routing thresholds when an agent classifier changes",
-    "intro": "Google’s ADK Python 2.17.0 release on December 17 changes the default Gemini Decisions classifier model to gemini-decision-2. It also supports batching questions. A score threshold that worked with the previous classifier can select a different branch after the upgrade, even when the workflow code stays the same.",
+    "title": "Test agent telemetry queries when the schema changes",
+    "intro": "The December 18 GitHub Agentic Workflows v1.4.15 pre-release makes its newer OpenTelemetry GenAI conventions the default. Recompiled workflows can export different span names and fields, including a changed definition of input-token totals. Existing dashboards and budget alerts need a migration even when the agent workflow behaves exactly as before.",
     "points": [
       {
-        "title": "Version the routing decision",
-        "text": "Record the classifier model, question or rubric version, and thresholds with your workflow version. Choose an explicit model where the provider supports that choice. The ADK release describes setting gemini-decision-1 explicitly for workloads that still depend on its tuned thresholds. Plan and test the later migration."
+        "title": "Treat telemetry as a versioned contract",
+        "text": "Inventory the queries that count invocations, errors, and token usage. Record the exporter version and schema for each fixture. In this release, the agent span now uses the invoke_agent operation, and successful spans can use UNSET status. Make dashboards recognize the appropriate invocation and success fields for each schema."
       },
       {
-        "title": "Measure the decisions that matter",
-        "text": "For a support triage workflow, label representative urgent and routine requests, including ambiguous cases. Replay the same examples through the old and new classifiers. Compare route choices, missed urgent cases, unnecessary escalations, and latency. Sweep candidate thresholds on tuning data, then measure the selected threshold on held-out data. Keep authorization and business eligibility checks deterministic when the route controls consequential actions."
+        "title": "Normalize usage before calculating cost",
+        "text": "Check what each exporter includes in its input-token total. In the newer gh-aw schema, that total includes cache-read and cache-write tokens once when known. An old formula that adds cached counts again could inflate usage. For a test fixture with 100 uncached, 40 cache-read, and 10 cache-write input tokens, the normalized total should be 150. Preserve missing values as unknown and use pricing categories appropriate to the provider."
       },
       {
-        "title": "Test how you deploy the classifier",
-        "text": "Exercise the old and new routes side by side without triggering real actions. If batching questions, compare the decisions and latency with the individual calls under the same model and examples. Promote the model, threshold, and graph configuration together and monitor the route distribution and error cases after deployment."
+        "title": "Compare old and new exports on the same fixture",
+        "text": "Run fixed agent tasks against both versions with their export settings recorded. Confirm that each logical invocation is counted once and that normalized token counts match the known usage. Update queries to recognize both shapes while historical data remains in the backend. This gh-aw release offers a temporary compatibility setting for the older shape while teams migrate. Avoid combining duplicate exports into the same aggregate."
       }
     ],
-    "sourceTitle": "Google ADK Python · v2.17.0",
-    "sourceUrl": "https://github.com/google/adk-python/releases/tag/v2.17.0",
-    "readingTitle": "Google ADK · Classifier default model change",
-    "readingUrl": "https://github.com/google/adk-python/commit/56beb33",
-    "readingSummary": "Documents the new default and the option to retain the previous explicit model or tune the thresholds for the new classifier.",
+    "sourceTitle": "GitHub Agentic Workflows · v1.4.15 pre-release",
+    "sourceUrl": "https://github.com/github/gh-aw/releases/tag/v1.4.15",
+    "readingTitle": "GitHub Agentic Workflows · GenAI telemetry migration",
+    "readingUrl": "https://github.github.com/gh-aw/guides/opentelemetry-genai-migration/",
+    "readingSummary": "Maps the previous and current span, metric, and usage attributes and explains the temporary compatibility setting.",
     "sources": [
       {
-        "title": "Google ADK Python 2.17.0 (December 17)",
-        "url": "https://github.com/google/adk-python/releases/tag/v2.17.0",
-        "note": "Introduces batched classification questions and changes the classifier default model."
+        "title": "GitHub Agentic Workflows v1.4.15",
+        "url": "https://github.com/github/gh-aw/releases/tag/v1.4.15",
+        "note": "Announces the new telemetry defaults and other runtime changes in this pre-release."
       },
       {
-        "title": "ADK classifier model change and tests",
-        "url": "https://github.com/google/adk-python/commit/56beb33",
-        "note": "Explains the default on the two backends and calls out the effect on previously tuned thresholds."
+        "title": "December 18 engineering post on GenAI telemetry",
+        "url": "https://github.github.io/gh-aw/blog/2026-12-18-opentelemetry-genai-semantic-conventions/",
+        "note": "Explains the reason for changing the default and the scope of the compatibility option."
       },
       {
-        "title": "Google ML Crash Course · Thresholds and the confusion matrix",
-        "url": "https://developers.google.com/machine-learning/crash-course/classification/thresholding",
-        "note": "Explains how a classification threshold trades missed positives against false alerts."
+        "title": "GenAI semantic conventions migration guide",
+        "url": "https://github.github.com/gh-aw/guides/opentelemetry-genai-migration/",
+        "note": "Lists the old and current attribute meanings, including how cached input is counted."
+      },
+      {
+        "title": "OpenTelemetry GenAI attribute registry",
+        "url": "https://opentelemetry.io/docs/specs/semconv/registry/attributes/gen-ai/",
+        "note": "Provides the upstream convention context and links to the GenAI standards repository."
       }
     ],
-    "reviewSummary": "Reviewed the December 17 ADK release, its model-default change and guide updates, and the classification threshold reference. The change adds a concrete routing regression test to the earlier deployment and evaluation guidance. The sources document the default and the need to retune. They do not establish which threshold works for a specific workflow or the gains from batching.",
-    "reviewed": "2026-12-18",
-    "updated": "2026-12-18"
+    "reviewSummary": "Reviewed the December 18 gh-aw pre-release, its engineering post and migration guide, and the upstream OpenTelemetry conventions. This adds a telemetry compatibility test to the earlier cost and failure reporting guidance. The mapping is specific to the built-in gh-aw instrumentation covered by the release. Check the conventions and pricing definitions actually emitted by other runtimes.",
+    "reviewed": "2026-12-19",
+    "updated": "2026-12-19"
   },
-  "featuredSystemId": "online-chess-game",
+  "featuredSystemId": "grounded-document-question-answering",
   "trendHistory": [
+    {
+      "title": "Recalibrate routing thresholds when an agent classifier changes",
+      "intro": "Google’s ADK Python 2.17.0 release on December 17 changes the default Gemini Decisions classifier model to gemini-decision-2. It also supports batching questions. A score threshold that worked with the previous classifier can select a different branch after the upgrade, even when the workflow code stays the same.",
+      "points": [
+        {
+          "title": "Version the routing decision",
+          "text": "Record the classifier model, question or rubric version, and thresholds with your workflow version. Choose an explicit model where the provider supports that choice. The ADK release describes setting gemini-decision-1 explicitly for workloads that still depend on its tuned thresholds. Plan and test the later migration."
+        },
+        {
+          "title": "Measure the decisions that matter",
+          "text": "For a support triage workflow, label representative urgent and routine requests, including ambiguous cases. Replay the same examples through the old and new classifiers. Compare route choices, missed urgent cases, unnecessary escalations, and latency. Sweep candidate thresholds on tuning data, then measure the selected threshold on held-out data. Keep authorization and business eligibility checks deterministic when the route controls consequential actions."
+        },
+        {
+          "title": "Test how you deploy the classifier",
+          "text": "Exercise the old and new routes side by side without triggering real actions. If batching questions, compare the decisions and latency with the individual calls under the same model and examples. Promote the model, threshold, and graph configuration together and monitor the route distribution and error cases after deployment."
+        }
+      ],
+      "sourceTitle": "Google ADK Python · v2.17.0",
+      "sourceUrl": "https://github.com/google/adk-python/releases/tag/v2.17.0",
+      "readingTitle": "Google ADK · Classifier default model change",
+      "readingUrl": "https://github.com/google/adk-python/commit/56beb33",
+      "readingSummary": "Documents the new default and the option to retain the previous explicit model or tune the thresholds for the new classifier.",
+      "sources": [
+        {
+          "title": "Google ADK Python 2.17.0 (December 17)",
+          "url": "https://github.com/google/adk-python/releases/tag/v2.17.0",
+          "note": "Introduces batched classification questions and changes the classifier default model."
+        },
+        {
+          "title": "ADK classifier model change and tests",
+          "url": "https://github.com/google/adk-python/commit/56beb33",
+          "note": "Explains the default on the two backends and calls out the effect on previously tuned thresholds."
+        },
+        {
+          "title": "Google ML Crash Course · Thresholds and the confusion matrix",
+          "url": "https://developers.google.com/machine-learning/crash-course/classification/thresholding",
+          "note": "Explains how a classification threshold trades missed positives against false alerts."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 17 ADK release, its model-default change and guide updates, and the classification threshold reference. The change adds a concrete routing regression test to the earlier deployment and evaluation guidance. The sources document the default and the need to retune. They do not establish which threshold works for a specific workflow or the gains from batching.",
+      "reviewed": "2026-12-18",
+      "updated": "2026-12-18"
+    },
     {
       "title": "Use agent budget warnings to review remaining work",
       "intro": "The December 16 OpenAI Go SDK release adds a typed event for an Agents API session crossing a spending threshold. It can arrive during a turn and includes the crossed percentage and the limit recorded at that time. The stream continues after this warning. The API uses a separate budget-reached event for a pause.",
