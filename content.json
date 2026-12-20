@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-20T08:03:37+08:00",
+  "lastUpdated": "2026-12-21T07:58:22+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -7802,6 +7802,172 @@
         ],
         "verify": "Attempt two conflicting approvals, change a reviewed target revision, replay dispatched messages, expire an approval before claim, and lose a response after the receiver commits. Verify the accepted decision, exact proposal payload, receiver writes, and resumed agent status."
       }
+    },
+    "timed-exam-submission": {
+      "intro": "Keep one authoritative attempt per student. Save drafts durably, atomically freeze the answers at submission or the deadline, and grade the frozen version asynchronously.",
+      "sections": [
+        {
+          "title": "Scope the timed exam and its guarantee",
+          "body": "A student starts an assigned exam, edits multiple-choice answers, autosaves, submits, and later checks the score. An attempt is tied to the exam version and a server-defined deadline. Before the deadline a student can explicitly submit a complete answer set. At the deadline the last durably saved draft is submitted automatically. The database time sampled after taking the attempt lock determines whether an edit is on time. Use clock_timestamp() when checking the deadline so lock wait time is included. Show the latest acknowledged save and the server deadline in the UI. Essay grading, proctoring, and offline submissions after the deadline are outside the example."
+        },
+        {
+          "title": "Save a versioned draft",
+          "body": "Store a published question set and its immutable answer-key version in PostgreSQL. When an authenticated student starts an attempt, record the exam version and deadline. The attempt row contains the draft answer map, draft revision, and state. For autosave, send the current expected draft revision, answer changes, and a stable request ID. Lock the attempt, check ownership and whether the same request already has a receipt, ensure it is still open before the deadline, and apply the change if the revision matches. Commit the new revision and receipt together. If two tabs start from one revision, the second conflicting write asks the student to reload. An acknowledged save survives a network disconnect."
+        },
+        {
+          "title": "Freeze manual and automatic submissions consistently",
+          "body": "A manual submit carries the complete answer map and expected draft revision so it includes the student’s latest intended choices. Lock the attempt row, recover the receipt for an identical retry, and validate time, state, revision, and answer IDs for a new request. Reject reuse of a request ID with different input. If accepted, freeze the full answer set, transition the attempt to submitted with one submission ID, and commit a grading outbox row in the same transaction. A periodic worker scans the index of open attempts whose deadlines have passed. Under the same lock it closes the attempt using the last acknowledged draft. If submission won the race, the worker sees a submitted attempt and does nothing. If the deadline passed before manual acceptance, no new answers can enter the frozen set. Return the existing submission ID on retry."
+        },
+        {
+          "title": "Separate the submission burst from grading",
+          "body": "If 50,000 students submit during the last minute, the mean is about 833 finalization requests per second, plus autosaves. Benchmark the database against the actual burst, keep write transactions short, and jitter background autosave intervals. Publish committed outbox entries to an SQS standard queue so graders can drain work independently of the submission API. A grader reads the immutable submission and answer-key version and computes the score deterministically. Write the result with a unique key on submission and grading version, making a repeated job converge on the same record. Scores are exposed only according to the instructor’s release policy. Keep the answer key restricted to the grading role."
+        },
+        {
+          "title": "Recover and verify",
+          "body": "The frozen answers and question version are authoritative. Grading status and score are derived from them. Reconcile submitted attempts missing a grading result by scheduling the same grading operation again. Retain the original result and issue a new grading revision if the instructor later corrects the answer key. Test a student whose final request commits but loses its response, two tabs saving concurrently, an autosave and submit racing the deadline, and a grader crashing after persisting a score. Load-test a synchronized submit burst and verify that every accepted submission has exactly one frozen answer set and a traceable result."
+        }
+      ],
+      "board": [
+        {
+          "title": "Autosave a draft",
+          "steps": [
+            {
+              "name": "Student browser",
+              "detail": "Sends changed answers, expected revision, and a stable save ID."
+            },
+            {
+              "name": "Exam API",
+              "detail": "Checks ownership and open status under the attempt lock.",
+              "stackIds": [
+                "exam-db"
+              ]
+            },
+            {
+              "name": "Attempt store",
+              "detail": "Commits updated answers, the next revision, and the save receipt.",
+              "stackIds": [
+                "exam-db"
+              ]
+            },
+            {
+              "name": "Student browser",
+              "detail": "Displays the acknowledged saved version and server deadline."
+            }
+          ]
+        },
+        {
+          "title": "Submit and grade",
+          "steps": [
+            {
+              "name": "Student browser or deadline worker",
+              "detail": "Sends explicit final answers or requests automatic closure at expiry."
+            },
+            {
+              "name": "Attempt store",
+              "detail": "Freezes one answer set and commits the unique submission and outbox entry.",
+              "stackIds": [
+                "exam-db"
+              ]
+            },
+            {
+              "name": "Outbox relay and grading queue",
+              "detail": "Schedule the stored submission for asynchronous grading.",
+              "stackIds": [
+                "grading-queue"
+              ]
+            },
+            {
+              "name": "Grading worker",
+              "detail": "Loads the pinned answer key and saves one result for its grading revision.",
+              "stackIds": [
+                "exam-db",
+                "grading-queue"
+              ]
+            },
+            {
+              "name": "Results API",
+              "detail": "Returns the graded score when permitted by the release policy.",
+              "stackIds": [
+                "exam-db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover after a lost submit response",
+          "steps": [
+            {
+              "name": "Student browser",
+              "detail": "Retries the same submission ID or opens the attempt status."
+            },
+            {
+              "name": "Exam API",
+              "detail": "Reads the committed submission receipt from authoritative state.",
+              "stackIds": [
+                "exam-db"
+              ]
+            },
+            {
+              "name": "Student browser",
+              "detail": "Shows the frozen submission and its latest grading status."
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "exam-db",
+          "name": "PostgreSQL attempt and version tables",
+          "role": "Stores exam versions, drafts, deadline, frozen submissions, receipts, and results.",
+          "reason": "Row locks serialize autosave and closure for an attempt. A transaction creates the frozen submission and its grading outbox together. Unique keys protect request and grading identities.",
+          "tradeoff": "The close burst creates write load. Bound answer size and transaction time, partition independent attempts as measured, and keep every write for one attempt on the same primary.",
+          "highlight": true
+        },
+        {
+          "id": "grading-queue",
+          "name": "Amazon SQS standard queue",
+          "role": "Distributes committed submission IDs to graders after the deadline burst.",
+          "reason": "Asynchronous work keeps grading time outside the submission response. Standard queues allow at-least-once delivery.",
+          "tradeoff": "Jobs can be redelivered or processed out of order. Graders read frozen data by ID and use the same grading revision for an idempotent result.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Start an attempt, autosave, manually submit or close at the deadline, and retrieve the grade.",
+        "constraints": "One frozen submission per attempt, server-authoritative deadline, durable acknowledged saves, and a reproducible score. Expect a concentrated submit burst.",
+        "outOfScope": "Proctoring, essay grading, and retroactive offline saves.",
+        "entities": "Student, published exam version, attempt with deadline and draft revision, submission, request receipt, grading revision, score.",
+        "interfaces": [
+          {
+            "call": "POST /exams/{id}/attempts",
+            "purpose": "Start or recover the assigned attempt."
+          },
+          {
+            "call": "PATCH /attempts/{id}/draft",
+            "purpose": "Save changes against the expected draft revision."
+          },
+          {
+            "call": "POST /attempts/{id}/submit",
+            "purpose": "Freeze the complete answer set under the deadline rule."
+          },
+          {
+            "call": "GET /attempts/{id}",
+            "purpose": "Recover the saved or submitted state and released grade."
+          }
+        ],
+        "baseline": "Persist drafts on an attempt with an exam version and deadline. Submit by freezing answers under the attempt lock. Commit an outbox row and grade the immutable snapshot asynchronously. Return the submission receipt and let the student retrieve progress.",
+        "deepDives": [
+          {
+            "question": "What happens when autosave, manual submit, and the deadline worker reach the same attempt?",
+            "response": "All mutations lock the same attempt row. Check the database clock after taking that lock. A draft can change only while open and before the deadline. Manual submit freezes the latest accepted complete answer set. Automatic closure freezes the accepted draft when due. Exactly one transition to submitted can commit, and retries retrieve that record."
+          },
+          {
+            "question": "How can grading retry safely and remain reproducible after an instructor corrects the exam?",
+            "response": "Keep the frozen submission, immutable answer-key version, and grading rule version linked. Every retry for the same grading revision produces the same score and uses a unique result key. A corrected key is a new version with a new grading revision, preserving earlier results and their provenance."
+          }
+        ],
+        "verify": "Load-test closing-time submissions, expire attempts with unsent drafts, race saves and closure, drop an accepted submission response, and replay grading jobs. Check the frozen answers and recompute each score from its pinned versions."
+      }
     }
   },
   "systems": [
@@ -8530,68 +8696,124 @@
         "Explain how duplicate responses, cancellations, and changed arguments affect execution.",
         "Describe what happens if a worker loses the connector response after making a change."
       ]
+    },
+    {
+      "id": "timed-exam-submission",
+      "title": "Design a timed online exam submission service",
+      "topic": "Durable autosave, deadline-based finalization, and reproducible grading",
+      "tag": "Advanced",
+      "scenario": "Thousands of students take an online multiple-choice exam that closes at a fixed deadline. They need to save progress, submit a final answer set, recover after reconnecting, and receive a grade. The system must prevent late changes and handle a burst of submissions near closing time.",
+      "guide": [
+        "Agree on the deadline rule, what autosave guarantees, and what happens if a student disconnects.",
+        "Trace a draft save and a final submission to their durable records.",
+        "Show how a deadline worker and a manual submit race without producing two final submissions.",
+        "Explain how grading can be retried and reproduced using the exact exam version."
+      ]
     }
   ],
   "trend": {
-    "title": "Treat long-running MCP tool calls as tasks with their own lifecycle",
-    "intro": "Agno 3.3.5 adds agent runs exposed as MCP tasks. On supported clients, the AgentOS server can return a task ID while the run continues, and can surface a paused input request through the task. A tool integration can now keep the server-owned task handle separately from the connection while it waits for the result.",
+    "title": "Measure whether reviewers understand consequential agent decisions",
+    "intro": "OpenAI’s December 18 internal research report examined how well researchers understood decisions agents made during their own Codex sessions. It collected 540 comprehension questions from 94 researchers. For decisions judged most important, participants answered 51% of the questions they attempted correctly. A useful engineering follow-up is to test what a reviewer understood alongside whether the workflow succeeded.",
     "points": [
       {
-        "title": "Check capabilities and persist the task handle",
-        "text": "Use task-augmented calls only where the client and server support compatible protocol versions and the same task capability. The Python SDK roadmap distinguishes the 2026 Tasks extension from its earlier in-core form, so test the exact SDK combination. Save the task ID with your application’s run ID and authorized user, plus the reported polling interval and lifetime. After a disconnect, resume polling that task while it is available. Issuing a new tool call can create another operation. The Agno release ties restart survival to use of a durable queue."
+        "title": "Record decisions that change the task’s outcome",
+        "text": "Identify choices that affect interpretation or behavior, such as changing a data filter, an evaluation metric, or a cache expiry policy. Save the chosen value, its reason, and a link to the relevant trace or diff. Require the agent’s handoff to surface consequential changes so the reviewer can inspect them."
       },
       {
-        "title": "Route input requests back to the task that is waiting",
-        "text": "If polling reports input_required, display the outstanding input requests. Track their identifiers so polling does not show the same request repeatedly. Send the response using the task update interface, then continue polling. If a legacy client receives Agno’s paused-run result, use that documented continuation path. Preserve the user’s decision and keep its scope tied to the original request."
+        "title": "Evaluate the review itself",
+        "text": "Sample completed tasks and identify decisions from the underlying changes. Ask reviewers to describe what changed, why it matters, and what evidence they used. Compare their answers with the actual artifacts. Track the percentage of consequential decisions disclosed, reviewer comprehension including unsure answers, and whether the decisions passed the task’s evaluation."
       },
       {
-        "title": "Exercise both client paths and interrupted connections",
-        "text": "Run an inert long-running tool on a task-capable client and on one that lacks the extension. Test disconnect and reconnect, duplicate input responses, a cancelled task, and an expired handle. Check that the terminal result belongs to the original task and that the UI reflects the confirmed status. Cancellation can take time because the Agno runtime stops at a checkpoint."
+        "title": "Test a decision summary against the old review flow",
+        "text": "For a matched set of engineering tasks, compare the usual completion summary with a version that includes the consequential decisions and supporting evidence. Measure understanding and review time using the same questions and scoring criteria. Use the results to decide which changes deserve a human checkpoint before continuing."
       }
     ],
-    "sourceTitle": "Agno · v3.3.5 release",
-    "sourceUrl": "https://github.com/agno-agi/agno/releases/tag/v3.3.5",
-    "readingTitle": "Agno · AgentOS MCP task implementation",
-    "readingUrl": "https://github.com/agno-agi/agno/pull/12306",
-    "readingSummary": "Describes how task status maps to a stored agent run, how paused input resumes it, and how the queue affects restart recovery.",
+    "sourceTitle": "OpenAI · December 18 study of human oversight in AI research",
+    "sourceUrl": "https://openai.com/index/human-oversight-of-ai-research/",
+    "readingTitle": "OpenAI · Measures of human oversight and understanding",
+    "readingUrl": "https://openai.com/index/human-oversight-of-ai-research/",
+    "readingSummary": "Describes the study’s comprehension questionnaire, the distinction between attempted and unsure responses, and the limitations of retrospective measurement.",
     "sources": [
       {
-        "title": "Agno 3.3.5 (December 18)",
-        "url": "https://github.com/agno-agi/agno/releases/tag/v3.3.5",
-        "note": "Introduces task-augmented agent runs and elicitation for paused input."
+        "title": "OpenAI, Staying in the loop (December 18)",
+        "url": "https://openai.com/index/human-oversight-of-ai-research/",
+        "note": "Reports retrospective comprehension results from internal researchers using Codex."
       },
       {
-        "title": "Agno MCP tasks implementation notes",
-        "url": "https://github.com/agno-agi/agno/pull/12306",
-        "note": "Documents run ownership, input-response handling, stored results, and checkpoint cancellation."
+        "title": "Pydantic AI v2.83.0 (December 19)",
+        "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.83.0",
+        "note": "Adds trace fields for used capabilities and toolsets and marks when tool output has been shortened. These can help reviewers find relevant execution evidence."
       },
       {
-        "title": "MCP Tasks extension overview",
-        "url": "https://tasks.extensions.modelcontextprotocol.io/",
-        "note": "Defines capability declaration, task handles, polling, input updates, and result states."
-      },
-      {
-        "title": "MCP Python SDK v2.4.0 (December 18)",
-        "url": "https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.0",
-        "note": "Reviewed the new extension APIs and client middleware as additional context for client compatibility."
-      },
-      {
-        "title": "MCP Python SDK roadmap",
-        "url": "https://github.com/modelcontextprotocol/python-sdk/blob/main/ROADMAP.md",
-        "note": "Distinguishes the newer Tasks extension from the wire-incompatible earlier task protocol."
-      },
-      {
-        "title": "CrewAI 1.15.54 (December 19)",
-        "url": "https://github.com/crewAIInc/crewAI/releases/tag/1.15.54",
-        "note": "Reviews an installation fix in the latest CrewAI release."
+        "title": "OpenAI Agents SDK v0.28.0 (December 18)",
+        "url": "https://github.com/openai/openai-agents-python/releases/tag/v0.28.0",
+        "note": "Reviewed its per-agent approval feature and session renewal changes as related runtime controls."
       }
     ],
-    "reviewSummary": "Reviewed Agno and the MCP Python SDK releases from December 18, the Agno task implementation, the SDK roadmap, and the December 19 CrewAI maintenance release. This adds a concrete protocol-level continuation pattern to earlier guidance on long-running sessions. The new behavior depends on the negotiated extension, the installed server and client versions, and whether task state persists through restarts.",
-    "reviewed": "2026-12-20",
-    "updated": "2026-12-20"
+    "reviewSummary": "Reviewed OpenAI’s December 18 human oversight report and the subsequent SDK releases. The study suggests testing reviewer comprehension directly. Its participants were internal researchers, its questions concerned past sessions, and the reported 51% applies to attempted questions for the highest-rated decisions. The results do not establish an accuracy rate for other engineering teams or the effect of a particular review interface.",
+    "reviewed": "2026-12-21",
+    "updated": "2026-12-21"
   },
-  "featuredSystemId": "agent-tool-approval-service",
+  "featuredSystemId": "timed-exam-submission",
   "trendHistory": [
+    {
+      "title": "Treat long-running MCP tool calls as tasks with their own lifecycle",
+      "intro": "Agno 3.3.5 adds agent runs exposed as MCP tasks. On supported clients, the AgentOS server can return a task ID while the run continues, and can surface a paused input request through the task. A tool integration can now keep the server-owned task handle separately from the connection while it waits for the result.",
+      "points": [
+        {
+          "title": "Check capabilities and persist the task handle",
+          "text": "Use task-augmented calls only where the client and server support compatible protocol versions and the same task capability. The Python SDK roadmap distinguishes the 2026 Tasks extension from its earlier in-core form, so test the exact SDK combination. Save the task ID with your application’s run ID and authorized user, plus the reported polling interval and lifetime. After a disconnect, resume polling that task while it is available. Issuing a new tool call can create another operation. The Agno release ties restart survival to use of a durable queue."
+        },
+        {
+          "title": "Route input requests back to the task that is waiting",
+          "text": "If polling reports input_required, display the outstanding input requests. Track their identifiers so polling does not show the same request repeatedly. Send the response using the task update interface, then continue polling. If a legacy client receives Agno’s paused-run result, use that documented continuation path. Preserve the user’s decision and keep its scope tied to the original request."
+        },
+        {
+          "title": "Exercise both client paths and interrupted connections",
+          "text": "Run an inert long-running tool on a task-capable client and on one that lacks the extension. Test disconnect and reconnect, duplicate input responses, a cancelled task, and an expired handle. Check that the terminal result belongs to the original task and that the UI reflects the confirmed status. Cancellation can take time because the Agno runtime stops at a checkpoint."
+        }
+      ],
+      "sourceTitle": "Agno · v3.3.5 release",
+      "sourceUrl": "https://github.com/agno-agi/agno/releases/tag/v3.3.5",
+      "readingTitle": "Agno · AgentOS MCP task implementation",
+      "readingUrl": "https://github.com/agno-agi/agno/pull/12306",
+      "readingSummary": "Describes how task status maps to a stored agent run, how paused input resumes it, and how the queue affects restart recovery.",
+      "sources": [
+        {
+          "title": "Agno 3.3.5 (December 18)",
+          "url": "https://github.com/agno-agi/agno/releases/tag/v3.3.5",
+          "note": "Introduces task-augmented agent runs and elicitation for paused input."
+        },
+        {
+          "title": "Agno MCP tasks implementation notes",
+          "url": "https://github.com/agno-agi/agno/pull/12306",
+          "note": "Documents run ownership, input-response handling, stored results, and checkpoint cancellation."
+        },
+        {
+          "title": "MCP Tasks extension overview",
+          "url": "https://tasks.extensions.modelcontextprotocol.io/",
+          "note": "Defines capability declaration, task handles, polling, input updates, and result states."
+        },
+        {
+          "title": "MCP Python SDK v2.4.0 (December 18)",
+          "url": "https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.0",
+          "note": "Reviewed the new extension APIs and client middleware as additional context for client compatibility."
+        },
+        {
+          "title": "MCP Python SDK roadmap",
+          "url": "https://github.com/modelcontextprotocol/python-sdk/blob/main/ROADMAP.md",
+          "note": "Distinguishes the newer Tasks extension from the wire-incompatible earlier task protocol."
+        },
+        {
+          "title": "CrewAI 1.15.54 (December 19)",
+          "url": "https://github.com/crewAIInc/crewAI/releases/tag/1.15.54",
+          "note": "Reviews an installation fix in the latest CrewAI release."
+        }
+      ],
+      "reviewSummary": "Reviewed Agno and the MCP Python SDK releases from December 18, the Agno task implementation, the SDK roadmap, and the December 19 CrewAI maintenance release. This adds a concrete protocol-level continuation pattern to earlier guidance on long-running sessions. The new behavior depends on the negotiated extension, the installed server and client versions, and whether task state persists through restarts.",
+      "reviewed": "2026-12-20",
+      "updated": "2026-12-20"
+    },
     {
       "title": "Test agent telemetry queries when the schema changes",
       "intro": "The December 18 GitHub Agentic Workflows v1.4.15 pre-release makes its newer OpenTelemetry GenAI conventions the default. Recompiled workflows can export different span names and fields, including a changed definition of input-token totals. Existing dashboards and budget alerts need a migration even when the agent workflow behaves exactly as before.",

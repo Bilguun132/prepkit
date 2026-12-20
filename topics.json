@@ -232,12 +232,12 @@
     {
       "id": "sliding-window",
       "title": "Sliding window",
-      "subtitle": "Grow a valid range, then shrink it when needed.",
-      "summary": "Keep a moving interval over a string or array. Expand the right edge to include new data, then move the left edge to restore the rule or improve the answer.",
+      "subtitle": "Maintain a contiguous range and update it as its edges move.",
+      "summary": "A sliding window keeps a range over neighboring elements. Moving its right edge adds a new element. Moving its left edge removes an old one. Some problems use a fixed window length, and others adjust the length until a rule is satisfied.",
       "principles": [
-        "Track what the current window contains.",
-        "Move the right edge to explore new input.",
-        "Move the left edge only when the window condition requires it."
+        "Track only the information needed for the current contiguous range, such as character frequencies or last positions.",
+        "For a fixed length, slide one position by adding the entering value and removing the leaving value.",
+        "For a longest valid range, shrink until the rule holds again. For a shortest covering range, save a valid answer while shrinking, before coverage breaks."
       ],
       "conceptFrames": {
         "items": [
@@ -268,6 +268,24 @@
             "right": 4,
             "caption": "Keep expanding and shrinking while preserving a duplicate-free window.",
             "state": "best remains 3"
+          },
+          {
+            "left": 3,
+            "right": 5,
+            "state": "window = \"abc\" · best = 3",
+            "caption": "A repeated c moves left to 3."
+          },
+          {
+            "left": 5,
+            "right": 6,
+            "state": "window = \"cb\" · best = 3",
+            "caption": "Move left past the earlier b at index 4."
+          },
+          {
+            "left": 7,
+            "right": 7,
+            "state": "window = \"b\" · answer = 3",
+            "caption": "Remove the previous b. Return the longest saved length, 3."
           }
         ]
       },
@@ -308,6 +326,24 @@
                 "right": 4,
                 "caption": "The second b repeats. Move left past the old b; never move it backwards.",
                 "state": "window = “cab” · best = 3"
+              },
+              {
+                "left": 3,
+                "right": 5,
+                "state": "window = \"abc\" · best = 3",
+                "caption": "The next c was at index 2, so move left to 3."
+              },
+              {
+                "left": 5,
+                "right": 6,
+                "state": "window = \"cb\" · best = 3",
+                "caption": "The next b was at index 4. Move left past it to index 5."
+              },
+              {
+                "left": 7,
+                "right": 7,
+                "state": "window = \"b\" · answer = 3",
+                "caption": "The final b repeats the character at index 6. The best saved length remains 3."
               }
             ]
           },
@@ -315,9 +351,10 @@
             "input": "s = \"abcabcbb\"",
             "output": "3, for example \"abc\"",
             "steps": [
-              "Read a, b, and c. All are different, so the best length is 3.",
-              "At the second a, its last position is 0. Set left to 1 so the window becomes bca.",
-              "Apply the same rule for each later duplicate. A duplicate outside the current window cannot push left backwards."
+              "Read a, b, and c. All are different, so the window \"abc\" has length 3. Store their last positions 0, 1, and 2.",
+              "At index 3, a repeats. Set left to 1, which is just after its previous position 0. At index 4, b repeats. Jump left to 2. At index 5, c repeats. Jump left to 3. These windows \"bca\", \"cab\", and \"abc\" all have length 3.",
+              "At index 6, b last appeared at 4. Jump left to 5, giving \"cb\". The final b at index 7 was last seen at 6, so jump left to 7 and keep just \"b\". The best is still 3.",
+              "Quick check. In \"abba\", why does the final a leave left at 2? Its previous occurrence is index 0, outside the current window. Moving left backward would reintroduce a duplicate b. The best length is 2."
             ],
             "whyItWorks": "A duplicate inside the window forces the start past the previous copy. Keeping the earliest valid start gives the longest window for this end position.",
             "cost": "O(n) time with a dictionary of last positions and O(u) space for u distinct characters.",
@@ -351,20 +388,44 @@
               {
                 "left": 0,
                 "right": 5,
-                "caption": "The range ADOBEC contains A, B, and C. The window is valid.",
-                "state": "valid · length 6"
+                "state": "ADOBEC · valid, length 6",
+                "caption": "The first C completes all required counts. Save length 6."
               },
               {
                 "left": 1,
                 "right": 5,
-                "caption": "Removing A makes the window invalid. Expand right to find A again.",
-                "state": "missing A → expand"
+                "state": "DOBEC · missing A",
+                "caption": "Remove the first A, then expand right to find another."
+              },
+              {
+                "left": 1,
+                "right": 10,
+                "state": "DOBECODEBA · valid, length 10",
+                "caption": "The A at index 10 restores coverage. There are two Bs in the window."
+              },
+              {
+                "left": 5,
+                "right": 10,
+                "state": "CODEBA · valid, length 6",
+                "caption": "Drop D, O, the surplus B, and E. This window ties the best."
+              },
+              {
+                "left": 6,
+                "right": 10,
+                "state": "ODEBA · missing C",
+                "caption": "Removing the C at 5 breaks coverage."
+              },
+              {
+                "left": 6,
+                "right": 12,
+                "state": "ODEBANC · valid, length 7",
+                "caption": "The final C restores coverage. Shrink from the left again."
               },
               {
                 "left": 9,
                 "right": 12,
-                "caption": "BANC contains every required letter and is the shortest range found.",
-                "state": "answer = “BANC”"
+                "state": "BANC · valid, length 4",
+                "caption": "Dropping O, D, and E leaves a new best answer. Removing the B would make it invalid."
               }
             ]
           },
@@ -372,9 +433,10 @@
             "input": "s = \"ADOBECODEBANC\", t = \"ABC\"",
             "output": "\"BANC\"",
             "steps": [
-              "Read until the first C. ADOBEC now covers A, B, and C. Save it before moving left past A.",
-              "Expand again until a later A restores coverage. Remove surplus letters and save each shorter valid window.",
-              "At the final C, shrink past the leading surplus letters until the window is BANC. Removing B now breaks coverage."
+              "Track how many As, Bs, and Cs the current window contains. At index 5, \"ADOBEC\" has all three. Save its length 6. Remove A at index 0, which breaks coverage.",
+              "Expand until index 10, where the next A restores the required counts. The window from index 1 to 10 is \"DOBECODEBA\". Remove D, O, the surplus B, and E from the left. It becomes \"CODEBA\" at indices 5 to 10, with length 6. Compare its length with the best so far. It ties at 6. Remove C at 5, which breaks coverage.",
+              "Expand to the final C at index 12. The window at indices 6 to 12 is \"ODEBANC\". Remove O, D, and E from the left. The valid range \"BANC\" at indices 9 to 12 has length 4. Save it. Removing B makes the window invalid, so finish.",
+              "Quick check. If the target is \"AAB\" and the window is \"AB\", is it valid? No. It contains only one A, but the target requires two."
             ],
             "whyItWorks": "For each right edge, shrinking while all required letter counts still hold finds the shortest valid window ending there.",
             "cost": "O(|s| + |t|) time because each edge advances at most |s| times. O(u) space for counts of the u letters required by t.",
@@ -428,6 +490,24 @@
                 "right": 5,
                 "caption": "Extend to BABB. Change the single A to B to get another valid window of length 4.",
                 "state": "1 replacement · best = 4"
+              },
+              {
+                "left": 2,
+                "right": 6,
+                "state": "BABBA · 2 replacements",
+                "caption": "Three of the five letters are B, so two replacements are required."
+              },
+              {
+                "left": 3,
+                "right": 6,
+                "state": "ABBA · 2 replacements",
+                "caption": "Removing the first B leaves two As and two Bs. Shrink again."
+              },
+              {
+                "left": 4,
+                "right": 6,
+                "state": "BBA · 1 replacement · answer = 4",
+                "caption": "The window is valid again. The longest valid length from the scan is 4."
               }
             ]
           },
@@ -435,13 +515,65 @@
             "input": "s = \"AABABBA\", k = 1",
             "output": "4, for example \"AABA\"",
             "steps": [
-              "In AABA, there are three As. Change the single B to A, making a run of length 4.",
-              "Extending to AABAB requires two replacements, because the most common letter occurs three times out of five. Trim from the left until the window is valid.",
-              "Keep extending and trimming. Another valid length-four window is BABB after changing A to B."
+              "In \"AABA\" at indices 0 to 3, A appears three times. One B needs replacing. Save length 4.",
+              "Extending right to index 4 gives \"AABAB\", with three As and two Bs. It needs 5 − 3 = 2 replacements. Remove the first A. \"ABAB\" has two of each letter, so it still needs two replacements. Remove another A. The window \"BAB\" is valid with one replacement.",
+              "Extend to index 5. \"BABB\" has three Bs, requiring one replacement. Save length 4 again. Extend to index 6. \"BABBA\" needs two replacements. Remove B at index 2, then A at index 3, to get \"BBA\", which is valid.",
+              "Quick check. With k = 0, can \"AAB\" qualify as length three? No. Without replacements, every letter in the range must already match."
             ],
             "whyItWorks": "Keeping the most common letter minimizes replacements, so the number to change is window length minus its frequency.",
             "cost": "Scanning 26 uppercase letter counts to get the true maximum is O(26n) = O(n) time and O(26) space.",
             "pitfall": "Check the count of the most common letter inside the current window. The most common letter across the whole input can differ."
+          }
+        },
+        {
+          "title": "Permutation in String",
+          "number": 567,
+          "difficulty": "Medium",
+          "url": "https://leetcode.com/problems/permutation-in-string/",
+          "prompt": "Check whether the second string contains a substring with exactly the same letters and letter counts as the first string.",
+          "why": "Any permutation of the first string has the same length and the same frequencies. Keep a window of that length and compare its character counts with the target counts.",
+          "walkthrough": {
+            "input": "s1 = \"aab\", s2 = \"caaab\".",
+            "output": "true. The substring \"aab\" begins at index 2.",
+            "steps": [
+              "A permutation is a rearrangement of the same items, so \"aab\", \"aba\", and \"baa\" all have the same counts. Build the target counts, a: 2 and b: 1. The required window length is 3.",
+              "If s2 is shorter than 3, return false immediately. Otherwise build the counts for the first three letters, \"caa\". They are a: 2 and c: 1. The counts differ from the target.",
+              "Slide one position right. Remove the c at index 0 and add the a at index 3. The window is now \"aaa\", whose counts are a: 3 and b: 0. It still fails.",
+              "Slide again. Remove the a at index 1 and add the b at index 4. The range is \"aab\", with counts a: 2 and b: 1. They match exactly, so return true. If no window ever matches, return false.",
+              "Quick check. Would s1 = \"aab\" match s2 = \"xaba\"? Yes. The final window \"aba\" has two a characters and one b, which match the target counts."
+            ],
+            "whyItWorks": "A rearrangement uses exactly the same number of each letter. It must occupy a range of the target length. Checking every such range once covers all possible starting positions. Updating only the outgoing and incoming counts preserves exactly the frequencies of the current range.",
+            "cost": "For a target of length m and a string of length n, building the initial counts takes O(m). There are at most n windows. With the problem’s 26 lowercase letters, comparing the 26 counts per step takes constant time, giving O(m + n) time and O(26) extra space.",
+            "pitfall": "Compare frequencies, including repeated letters. Compare the counts only after both edges have been updated to restore the fixed length. With dictionaries, remove zero-count keys or compare the counts over the same alphabet."
+          },
+          "visual": {
+            "items": [
+              "c",
+              "a",
+              "a",
+              "a",
+              "b"
+            ],
+            "frames": [
+              {
+                "left": 0,
+                "right": 2,
+                "state": "caa · a:2, b:0, c:1 · no match",
+                "caption": "Target counts are a:2, b:1. The window has two As but no B."
+              },
+              {
+                "left": 1,
+                "right": 3,
+                "state": "aaa · a:3, b:0, c:0 · no match",
+                "caption": "Slide by removing c and adding a. There is one extra A and still no B."
+              },
+              {
+                "left": 2,
+                "right": 4,
+                "state": "aab · a:2, b:1, c:0 · true",
+                "caption": "Slide by removing the first a and adding b. All required counts match."
+              }
+            ]
           }
         }
       ],
@@ -459,13 +591,22 @@
           {
             "term": "Valid",
             "definition": "The current window satisfies the problem’s rule, such as having no repeated letters."
+          },
+          {
+            "term": "Fixed-size window",
+            "definition": "A range of exactly k neighboring elements. When it slides by one position, one old element leaves and one new element enters."
+          },
+          {
+            "term": "Frequency",
+            "definition": "How many times a value appears in the current range. Adding or removing a value changes its count by one."
           }
         ],
         "steps": [
-          "Write the rule in one sentence. For example, “each letter appears at most once.”",
-          "Move the right edge to include one new character and update its count.",
-          "For a longest valid window, move left until the rule holds, then record the length. For a shortest covering window, keep shrinking while the coverage still holds.",
-          "Save the best length or range seen across all right positions."
+          "Write what makes a window legal. For longest substring without repeats, no letter can appear twice within the range.",
+          "In \"abcabcbb\", the first three letters \"abc\" are legal and have length 3. When the next a enters, remove the previous a. The window is now \"bca\". Continue advancing the right edge and removing duplicates from the left.",
+          "For a longest valid window, move left until the rule holds, then record its length. For a shortest covering window, save a valid range and shrink it while it still has all the required elements.",
+          "When a problem requires a window of exactly k elements, there is no decision about its length. Slide one position at a time and update its contents. The permutation question compares letter frequencies inside windows whose length equals the target string length.",
+          "Both edges move forward, so there are at most n additions and n removals for an input of length n. If updating and checking the tracked information takes constant time, total time is O(n). Space depends on what information you store."
         ],
         "check": {
           "question": "You have the window abc, then the next character is a. What is the smallest change that restores validity?",
@@ -8542,5 +8683,5 @@
       }
     }
   ],
-  "featuredTopicId": "linked-lists"
+  "featuredTopicId": "sliding-window"
 }
