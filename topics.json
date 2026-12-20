@@ -1633,11 +1633,12 @@
       "id": "linked-lists",
       "title": "Linked lists",
       "subtitle": "Follow and change the links between nodes.",
-      "summary": "Follow next from the head to visit nodes. Before replacing a link, keep a reference to the rest of the chain.",
+      "summary": "A linked list connects nodes using references. Following the links visits the nodes, and changing a few links can insert, remove, or reorder nodes. A doubly linked list adds a reference back to the previous node, which makes it possible to remove a known node in constant time.",
       "principles": [
         "A node stores its value and a reference called next. Changing next changes the chain.",
         "Save the old next before rewriting it if you still need to visit that part of the chain.",
-        "Compare node identity when detecting cycles. Distinct nodes can store the same value."
+        "Compare node identity when detecting cycles. Distinct nodes can store the same value.",
+        "In a doubly linked list, update the forward and backward links on both sides of any insertion or removal. A map from a key to its node can provide direct access before you change those links."
       ],
       "conceptFrames": {
         "items": [
@@ -1755,7 +1756,8 @@
               "Start with prev = None and curr = A. prev will lead to the already reversed nodes.",
               "Save B from A.next. Set A.next to None, then move prev to A and curr to the saved B.",
               "Save C from B.next. Set B.next to A, then move prev to B and curr to C.",
-              "Save None from C.next. Set C.next to B, then move prev to C and curr to None. Return prev."
+              "Save None from C.next. Set C.next to B, then move prev to C and curr to None. Return prev.",
+              "Quick check. What would you return for a one-node list A → None? A. Its next already points to None, and after one iteration prev points to A."
             ],
             "whyItWorks": "At the start of each iteration, prev points to the reversed portion and curr points to the untouched portion. Saving curr.next preserves access to the untouched nodes when you change the arrow.",
             "cost": "O(n) time for n nodes and O(1) extra space. Three references are enough.",
@@ -1832,7 +1834,8 @@
               "Start with a temporary placeholder node called dummy. A reference called tail tracks where the next result node goes.",
               "Compare 1 and 2. Attach 1 to tail.next, move tail to 1, and advance only A to 4.",
               "Compare 4 and 2, then 4 and 3. Attach 2, then 3, advancing only B each time.",
-              "When B reaches None, attach A’s remaining chain after tail. Return dummy.next."
+              "When B reaches None, attach A’s remaining chain after tail. Return dummy.next.",
+              "Quick check. If A starts empty and B is 2 → 3, what happens? Attach B’s entire chain after the placeholder and return 2 → 3."
             ],
             "whyItWorks": "Each list’s first unmerged node is its smallest remaining value. The smaller of the two is therefore the smallest across both lists.",
             "cost": "O(m + n) time for lists of lengths m and n. Reusing the original nodes takes O(1) extra space.",
@@ -1901,11 +1904,111 @@
               "Start slow and fast at A. Compare after advancing, since both start on the head.",
               "Move slow one link to B and fast two links to C.",
               "Move slow to C and fast from C through D to B.",
-              "Move slow to D and fast from B through C to D. They refer to the same node. Return True."
+              "Move slow to D and fast from B through C to D. They refer to the same node. Return True.",
+              "Quick check. What if D.next is None? On the second fast move the reference reaches None, so the list has no cycle."
             ],
             "whyItWorks": "If the chain ends, fast reaches None or has no next node. Inside a cycle, fast gains one position per step relative to slow, so they must meet.",
             "cost": "O(n) time for n reachable nodes and O(1) extra space.",
             "pitfall": "Use slow is fast in Python, since B and D both store 2. Check fast and fast.next before following two links."
+          }
+        },
+        {
+          "title": "LRU Cache",
+          "number": 146,
+          "url": "https://leetcode.com/problems/lru-cache/",
+          "difficulty": "Medium",
+          "prompt": "Implement a fixed-capacity cache with get and put. When a new key exceeds capacity, remove the least recently used key.",
+          "why": "Keep a dictionary of keys to nodes for quick lookup. Link the nodes in recency order, newest first. A doubly linked list can detach any known node and put it at the front in constant time.",
+          "walkthrough": {
+            "input": "capacity = 2. Operations: put(1, 10), put(2, 20), get(1), put(3, 30), get(2), put(1, 11), put(4, 40), get(3), get(1).",
+            "output": "The four get calls return [10, −1, −1, 11]. The final cache contains key 1 with value 11 and key 4 with value 40.",
+            "steps": [
+              "Keep a dictionary key → node. Each node holds key, value, prev, and next. Use sentinel nodes H and T at the ends of the list. H.next is the most recently used item. T.prev is the least recent. Initially H.next = T and T.prev = H.",
+              "To detach a real node x, set x.prev.next = x.next and x.next.prev = x.prev. To insert x immediately after H, set x.prev = H and x.next = H.next, then x.next.prev = x and H.next = x. These updates repair the links in both directions.",
+              "Put key 1 with value 10, then key 2 with 20. Insert each new node at the front and record it in the dictionary. The recency order from H to T is [2, 1].",
+              "Get key 1 from the dictionary. Move its node to the front and return 10. The order is [1, 2]. Put key 3 at the front. Now there are three keys, so remove T.prev, key 2, from both the list and dictionary. The order is [3, 1]. Get key 2 returns −1 and changes nothing.",
+              "Put key 1 with value 11. It already exists, so change its value and move the same node to the front. The order is [1, 3]. Put key 4, then evict key 3. Get key 3 returns −1. Get key 1 returns 11 and moves it ahead of key 4.",
+              "Quick check. What if you now put key 5 with value 50? The order before the put is [1, 4]. Evict key 4, because key 1 was just read. The remaining order is [5, 1]."
+            ],
+            "whyItWorks": "Every cached key has exactly one node. Successful reads and writes place their nodes first, while all other nodes retain their relative order. This keeps recency order correct after any operation. When capacity is exceeded, the last real node is necessarily the least recently used.",
+            "cost": "Each get or put performs a constant number of dictionary operations and pointer updates, so it takes O(1) average time. At capacity C, the dictionary and list use O(C) space.",
+            "pitfall": "Update an existing node instead of creating a second node for its key. Remove evicted keys from the dictionary as well as the list, and update both directions when changing the links."
+          },
+          "visual": {
+            "items": [
+              "1",
+              "2",
+              "3",
+              "4"
+            ],
+            "frames": [
+              {
+                "active": [
+                  0
+                ],
+                "state": "put(1,10). Order [1]. Map {1:10}",
+                "caption": "Tiles identify keys. The recency order always runs from newest to oldest between the sentinel nodes."
+              },
+              {
+                "active": [
+                  1
+                ],
+                "state": "put(2,20). Order [2,1]",
+                "caption": "Insert key 2 at the front. Both slots are occupied."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "get(1) = 10. Order [1,2]",
+                "caption": "Find node 1 by its key, detach it, and insert it at the front."
+              },
+              {
+                "active": [
+                  1,
+                  2
+                ],
+                "state": "put(3,30). Evict 2. Order [3,1]",
+                "caption": "The temporary order is [3,1,2]. Remove the oldest key 2 from both structures."
+              },
+              {
+                "active": [
+                  1
+                ],
+                "state": "get(2) = −1. Order [3,1]",
+                "caption": "The dictionary no longer contains key 2. A missing read leaves recency unchanged."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "put(1,11). Order [1,3]",
+                "caption": "Update node 1’s value and move the existing node to the front."
+              },
+              {
+                "active": [
+                  2,
+                  3
+                ],
+                "state": "put(4,40). Evict 3. Order [4,1]",
+                "caption": "Insert key 4 and remove the oldest node, key 3."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "get(3) = −1. Order [4,1]",
+                "caption": "Key 3 was evicted, so the order remains the same."
+              },
+              {
+                "active": [
+                  0,
+                  3
+                ],
+                "state": "get(1) = 11. Order [1,4]. Map {1:11,4:40}",
+                "caption": "Reading key 1 moves it to the front. The updated value 11 is returned."
+              }
+            ]
           }
         }
       ],
@@ -1927,13 +2030,26 @@
           {
             "term": "Node identity",
             "definition": "Which actual node a reference points to. In Python, slow is fast tests whether both refer to the same node."
+          },
+          {
+            "term": "Doubly linked list",
+            "definition": "Each node has both next and prev links. Given a reference to the node, you can find both of its neighbors without walking the list."
+          },
+          {
+            "term": "Sentinel node",
+            "definition": "A permanent placeholder at the start or end of a list. It gives real nodes a neighbor even when they are first or last."
+          },
+          {
+            "term": "Cache and recency",
+            "definition": "A cache temporarily retains values for fast retrieval. Recency measures how recently each key was read successfully or written."
           }
         ],
         "steps": [
-          "Draw each node as a box with an arrow for next. Give boxes distinct labels even if their values are equal.",
-          "Start at head and follow current.next to visit the next node. Check for None before reading a node’s fields.",
-          "Before changing current.next, save the old reference or connect your new node to it. The example inserts X between A and B by setting X.next to B first.",
-          "Look at the new arrows from head. Check empty lists, one-node lists and repeated values where relevant."
+          "Draw each node as a box with an arrow for next. Give boxes distinct labels even if their values are equal. Starting from head, follow current.next to visit the remaining nodes.",
+          "In the example A → B → C, insert X after A. First set X.next to A.next, which is B. Then set A.next to X. The list is A → X → B → C.",
+          "In a singly linked list you can walk through n nodes in O(n) time. Inserting after a known node takes O(1) time because you update just two links. Finding the predecessor of a node can still require a traversal.",
+          "In a doubly linked list, to remove X between A and B, set A.next to B and B.prev to A. The neighbors are stored on X, so there is no need to traverse the list. Store two links per node, giving O(n) storage.",
+          "The LRU cache uses both a dictionary and a doubly linked list. The dictionary finds an item by its key, and the list keeps the most recently used items at one end. The cache can move any found item to that end and remove the least recent one in constant time for the list operations."
         ],
         "check": {
           "question": "A → B → C. You want to insert X after A. You set A.next = X while X.next is None. If head is your only reference, which nodes can you now reach?",
@@ -8426,5 +8542,5 @@
       }
     }
   ],
-  "featuredTopicId": "heaps"
+  "featuredTopicId": "linked-lists"
 }

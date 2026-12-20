@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-19T08:00:58+08:00",
+  "lastUpdated": "2026-12-20T08:03:37+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -7613,6 +7613,195 @@
         ],
         "verify": "Use labeled questions with supporting passages, absent evidence, and restricted documents. Compare approximate retrieval with the exact baseline, score claim support using fixed context, and revoke a source mid-generation to check that its draft is withheld."
       }
+    },
+    "agent-tool-approval-service": {
+      "intro": "Store the exact proposed action and the human decision durably. Gate dispatch on that record, revalidate its permission and target, and reconcile the connector’s execution result using a stable operation ID.",
+      "sections": [
+        {
+          "title": "Scope an individual approval",
+          "body": "An agent proposes a typed mutation, such as updating the summary of ticket T42 from its known revision 7. The employee sees the connector, affected account and record, proposed values, and relevant preconditions. Approval applies to that immutable proposal. Changing the target, connector identity, input, or expected revision creates a new proposal. An authorized approver can approve or reject before the expiry deadline. The agent may inspect status and continue after a terminal outcome. Approval grants permission to attempt the displayed operation, while the connector also enforces its own authorization."
+        },
+        {
+          "title": "Persist the handoff without holding a worker",
+          "body": "Save the run ID, step ID, proposal ID, connector account, immutable typed arguments, expected target revision, required approver policy, deadline, and state in PostgreSQL. Add a unique proposal key scoped to the run and step so request retries return the same pending record. The agent records that it is waiting and receives the durable proposal ID. The employee’s UI loads the proposal from the service under their authenticated identity. A notification can link them to that ID, while the pending record remains available even if the notification is lost."
+        },
+        {
+          "title": "Claim an approved operation once",
+          "body": "When a decision arrives, lock the proposal, verify the approver’s permission and expiry, and transition it only from pending to approved or rejected. Store the decision, time, actor, and an outbox entry for an approved proposal in one transaction. An outbox relay sends the proposal ID to an SQS standard queue. A worker locks the approved proposal, verifies its available state, local permission policy and expiry, and atomically claims one logical execution with a stable operation ID. It revalidates the connector permission immediately before the external call. It reads the immutable payload from the stored proposal. Give the executor a bounded lease plus a generation so stale workers cannot overwrite the result. A lease expiry schedules reconciliation of the prior claim, not an automatic external retry. Cancel or expire before claim using the same state transition. Once an operation is in progress, record a cancellation request and reconcile its outcome."
+        },
+        {
+          "title": "Protect the target and resolve uncertain outcomes",
+          "body": "At the downstream service, use its conditional update contract, such as If-Match with the target ETag recorded in the proposal, and pass the stable operation ID if the connector supports idempotent mutation. If ticket T42 has reached revision 8, a stale proposal for revision 7 cannot overwrite it. A fresh change requires a new approval. Persist a known success or rejection receipt. If the worker crashes after dispatch before recording a receipt, first query the receiver by operation ID where supported. Retry an uncertain mutation only when the receiver guarantees deduplication for that key and the approval is still valid for dispatch. Otherwise mark the operation outcome uncertain and present it for reconciliation. A queue alone cannot make an external mutation atomic with a database commit."
+        },
+        {
+          "title": "Resume the agent and test the boundaries",
+          "body": "The proposal and execution record is the authority for decisions and known outcomes. Deliver its status change to the waiting agent with a stable event ID. The agent reloads the record when it reconnects and must distinguish rejection, expiry, confirmed completion, and uncertain execution. The audit trail ties each attempt and receipt to the proposal and approving employee. Test two employees responding to one request, a repeated queue message, approval after expiry, a modified target version, a cancel racing claim, and a connector that commits but loses its response. In every case verify which writes occurred and whether the UI can explain them."
+        }
+      ],
+      "board": [
+        {
+          "title": "Propose an action and wait for review",
+          "steps": [
+            {
+              "name": "Agent runtime",
+              "detail": "Submits the exact typed action, target account, and step ID."
+            },
+            {
+              "name": "Approval API",
+              "detail": "Stores an immutable pending proposal and returns its ID.",
+              "stackIds": [
+                "approval-db"
+              ]
+            },
+            {
+              "name": "Employee review UI",
+              "detail": "Loads the proposal and shows the action, target, values, and deadline.",
+              "stackIds": [
+                "approval-db"
+              ]
+            },
+            {
+              "name": "Agent runtime",
+              "detail": "Waits on the durable proposal ID while the worker slot is free."
+            }
+          ]
+        },
+        {
+          "title": "Approve and dispatch",
+          "steps": [
+            {
+              "name": "Employee review UI",
+              "detail": "Submits an authenticated decision for the proposal."
+            },
+            {
+              "name": "Approval database",
+              "detail": "Records one decision and an outbox event in a transaction.",
+              "stackIds": [
+                "approval-db"
+              ]
+            },
+            {
+              "name": "Outbox relay and work queue",
+              "detail": "Queues the proposal ID for a worker.",
+              "stackIds": [
+                "work-queue"
+              ]
+            },
+            {
+              "name": "Executor",
+              "detail": "Claims the approved operation and validates scope and expiry again.",
+              "stackIds": [
+                "approval-db"
+              ]
+            },
+            {
+              "name": "Connector",
+              "detail": "Attempts the authorized conditional update using the stable operation ID.",
+              "stackIds": [
+                "conditional-http"
+              ]
+            },
+            {
+              "name": "Approval API",
+              "detail": "Records the outcome and makes it available to the waiting agent.",
+              "stackIds": [
+                "approval-db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover an ambiguous connector response",
+          "steps": [
+            {
+              "name": "Execution reconciler",
+              "detail": "Finds a claimed operation with no terminal receipt.",
+              "stackIds": [
+                "approval-db"
+              ]
+            },
+            {
+              "name": "Connector",
+              "detail": "Looks for the prior operation’s outcome if the receiver supports that lookup.",
+              "stackIds": [
+                "conditional-http"
+              ]
+            },
+            {
+              "name": "Approval database",
+              "detail": "Records the known receipt or retains an explicit uncertain state.",
+              "stackIds": [
+                "approval-db"
+              ]
+            },
+            {
+              "name": "Agent and employee",
+              "detail": "Read the recovered outcome before continuing the workflow."
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "approval-db",
+          "name": "PostgreSQL approval ledger and outbox",
+          "role": "Authoritative immutable proposals, decisions, logical operation IDs, execution states, and receipts.",
+          "reason": "A row lock serializes competing decisions and claims. Unique keys and transactions make retries resolve to one proposal and its committed outcome.",
+          "tradeoff": "Transactions serialize on individual approvals. Keep network calls outside the lock and use durable reconciliation for uncertain external operations.",
+          "highlight": true
+        },
+        {
+          "id": "work-queue",
+          "name": "Amazon SQS standard queue",
+          "role": "Delivers approved proposal IDs to executor workers.",
+          "reason": "Asynchronous delivery frees the agent worker while the employee reviews the request. At-least-once delivery allows retries after worker failure.",
+          "tradeoff": "The same message can arrive multiple times. Workers use the approval record and stable operation ID to avoid repeating a logical execution."
+        },
+        {
+          "id": "conditional-http",
+          "name": "HTTP conditional requests and connector idempotency contracts",
+          "role": "Enforces a supported target revision precondition and identifies a repeated downstream operation.",
+          "reason": "If-Match checks an ETag at the target service. A separate supported idempotency key and receipt lookup can resolve repeated requests and ambiguous outcomes.",
+          "tradeoff": "Connector capabilities and receipt retention differ. A version precondition alone cannot always establish who made a prior change. Unsupported recovery paths require reconciliation.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Propose a single typed agent action, collect an authorized decision, dispatch an approved operation, and resume with its confirmed outcome.",
+        "constraints": "An approval authorizes an immutable action before an expiry deadline. Competing decisions and duplicate delivery must converge. A current target precondition and downstream permission are required.",
+        "outOfScope": "Blanket standing approvals, unstructured remote shell commands, and reversing arbitrary external side effects.",
+        "entities": "Agent run, step, immutable proposal, target revision, reviewer decision, expiry, execution operation ID, lease generation, connector receipt.",
+        "interfaces": [
+          {
+            "call": "POST /runs/{id}/proposals",
+            "purpose": "Create or recover a pending proposal for the same run step."
+          },
+          {
+            "call": "GET /proposals/{id}",
+            "purpose": "Read the permitted action preview, decision, and execution status."
+          },
+          {
+            "call": "POST /proposals/{id}/decision",
+            "purpose": "Record the authorized employee’s decision once."
+          },
+          {
+            "call": "POST /proposals/{id}/cancel",
+            "purpose": "Cancel before dispatch or record a cancellation request for an in-flight operation."
+          }
+        ],
+        "baseline": "Persist the proposal and let the agent wait. An employee reviews and approves it. A transaction records that decision and schedules work. The executor claims the same proposal, revalidates authorization, sends the approved payload with a target precondition, and stores the receipt.",
+        "deepDives": [
+          {
+            "question": "What prevents an approval for one action from being used for another or consumed twice?",
+            "response": "Bind the decision to the immutable connector account, action, arguments, target revision, and proposal ID. Enforce a single state transition under a row lock, and dispatch from the stored record. Use the same logical operation ID across retries. Changed inputs require fresh review."
+          },
+          {
+            "question": "What if the connector times out after potentially making the change?",
+            "response": "The external write and local receipt cannot share a database transaction. Reconcile the operation ID against the receiver first. If a documented receiver idempotency contract and still-valid approval permit a retry, reuse the same key. Otherwise expose an uncertain outcome for review. The target precondition prevents overwriting later versions."
+          }
+        ],
+        "verify": "Attempt two conflicting approvals, change a reviewed target revision, replay dispatched messages, expire an approval before claim, and lose a response after the receiver commits. Verify the accepted decision, exact proposal payload, receiver writes, and resumed agent status."
+      }
     }
   },
   "systems": [
@@ -8328,58 +8517,129 @@
         "Explain how the generator gets context, how citations are verified, and how access changes affect publication.",
         "Describe how to test retrieval quality separately from answer quality."
       ]
+    },
+    {
+      "id": "agent-tool-approval-service",
+      "title": "Design an agent tool approval service",
+      "topic": "Durable human decisions, scoped authorization, and execution receipts",
+      "tag": "Advanced",
+      "scenario": "An assistant drafts changes to business records and asks an authorized employee to approve each proposed action. The employee may respond hours later from another device. The service must let the agent resume, apply the approved action at most once logically, and explain ambiguous execution outcomes.",
+      "guide": [
+        "Define the information an approval covers and who can make that decision.",
+        "Draw how an agent proposes an action, waits, and resumes after a decision.",
+        "Explain how duplicate responses, cancellations, and changed arguments affect execution.",
+        "Describe what happens if a worker loses the connector response after making a change."
+      ]
     }
   ],
   "trend": {
-    "title": "Test agent telemetry queries when the schema changes",
-    "intro": "The December 18 GitHub Agentic Workflows v1.4.15 pre-release makes its newer OpenTelemetry GenAI conventions the default. Recompiled workflows can export different span names and fields, including a changed definition of input-token totals. Existing dashboards and budget alerts need a migration even when the agent workflow behaves exactly as before.",
+    "title": "Treat long-running MCP tool calls as tasks with their own lifecycle",
+    "intro": "Agno 3.3.5 adds agent runs exposed as MCP tasks. On supported clients, the AgentOS server can return a task ID while the run continues, and can surface a paused input request through the task. A tool integration can now keep the server-owned task handle separately from the connection while it waits for the result.",
     "points": [
       {
-        "title": "Treat telemetry as a versioned contract",
-        "text": "Inventory the queries that count invocations, errors, and token usage. Record the exporter version and schema for each fixture. In this release, the agent span now uses the invoke_agent operation, and successful spans can use UNSET status. Make dashboards recognize the appropriate invocation and success fields for each schema."
+        "title": "Check capabilities and persist the task handle",
+        "text": "Use task-augmented calls only where the client and server support compatible protocol versions and the same task capability. The Python SDK roadmap distinguishes the 2026 Tasks extension from its earlier in-core form, so test the exact SDK combination. Save the task ID with your application’s run ID and authorized user, plus the reported polling interval and lifetime. After a disconnect, resume polling that task while it is available. Issuing a new tool call can create another operation. The Agno release ties restart survival to use of a durable queue."
       },
       {
-        "title": "Normalize usage before calculating cost",
-        "text": "Check what each exporter includes in its input-token total. In the newer gh-aw schema, that total includes cache-read and cache-write tokens once when known. An old formula that adds cached counts again could inflate usage. For a test fixture with 100 uncached, 40 cache-read, and 10 cache-write input tokens, the normalized total should be 150. Preserve missing values as unknown and use pricing categories appropriate to the provider."
+        "title": "Route input requests back to the task that is waiting",
+        "text": "If polling reports input_required, display the outstanding input requests. Track their identifiers so polling does not show the same request repeatedly. Send the response using the task update interface, then continue polling. If a legacy client receives Agno’s paused-run result, use that documented continuation path. Preserve the user’s decision and keep its scope tied to the original request."
       },
       {
-        "title": "Compare old and new exports on the same fixture",
-        "text": "Run fixed agent tasks against both versions with their export settings recorded. Confirm that each logical invocation is counted once and that normalized token counts match the known usage. Update queries to recognize both shapes while historical data remains in the backend. This gh-aw release offers a temporary compatibility setting for the older shape while teams migrate. Avoid combining duplicate exports into the same aggregate."
+        "title": "Exercise both client paths and interrupted connections",
+        "text": "Run an inert long-running tool on a task-capable client and on one that lacks the extension. Test disconnect and reconnect, duplicate input responses, a cancelled task, and an expired handle. Check that the terminal result belongs to the original task and that the UI reflects the confirmed status. Cancellation can take time because the Agno runtime stops at a checkpoint."
       }
     ],
-    "sourceTitle": "GitHub Agentic Workflows · v1.4.15 pre-release",
-    "sourceUrl": "https://github.com/github/gh-aw/releases/tag/v1.4.15",
-    "readingTitle": "GitHub Agentic Workflows · GenAI telemetry migration",
-    "readingUrl": "https://github.github.com/gh-aw/guides/opentelemetry-genai-migration/",
-    "readingSummary": "Maps the previous and current span, metric, and usage attributes and explains the temporary compatibility setting.",
+    "sourceTitle": "Agno · v3.3.5 release",
+    "sourceUrl": "https://github.com/agno-agi/agno/releases/tag/v3.3.5",
+    "readingTitle": "Agno · AgentOS MCP task implementation",
+    "readingUrl": "https://github.com/agno-agi/agno/pull/12306",
+    "readingSummary": "Describes how task status maps to a stored agent run, how paused input resumes it, and how the queue affects restart recovery.",
     "sources": [
       {
-        "title": "GitHub Agentic Workflows v1.4.15",
-        "url": "https://github.com/github/gh-aw/releases/tag/v1.4.15",
-        "note": "Announces the new telemetry defaults and other runtime changes in this pre-release."
+        "title": "Agno 3.3.5 (December 18)",
+        "url": "https://github.com/agno-agi/agno/releases/tag/v3.3.5",
+        "note": "Introduces task-augmented agent runs and elicitation for paused input."
       },
       {
-        "title": "December 18 engineering post on GenAI telemetry",
-        "url": "https://github.github.io/gh-aw/blog/2026-12-18-opentelemetry-genai-semantic-conventions/",
-        "note": "Explains the reason for changing the default and the scope of the compatibility option."
+        "title": "Agno MCP tasks implementation notes",
+        "url": "https://github.com/agno-agi/agno/pull/12306",
+        "note": "Documents run ownership, input-response handling, stored results, and checkpoint cancellation."
       },
       {
-        "title": "GenAI semantic conventions migration guide",
-        "url": "https://github.github.com/gh-aw/guides/opentelemetry-genai-migration/",
-        "note": "Lists the old and current attribute meanings, including how cached input is counted."
+        "title": "MCP Tasks extension overview",
+        "url": "https://tasks.extensions.modelcontextprotocol.io/",
+        "note": "Defines capability declaration, task handles, polling, input updates, and result states."
       },
       {
-        "title": "OpenTelemetry GenAI attribute registry",
-        "url": "https://opentelemetry.io/docs/specs/semconv/registry/attributes/gen-ai/",
-        "note": "Provides the upstream convention context and links to the GenAI standards repository."
+        "title": "MCP Python SDK v2.4.0 (December 18)",
+        "url": "https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.0",
+        "note": "Reviewed the new extension APIs and client middleware as additional context for client compatibility."
+      },
+      {
+        "title": "MCP Python SDK roadmap",
+        "url": "https://github.com/modelcontextprotocol/python-sdk/blob/main/ROADMAP.md",
+        "note": "Distinguishes the newer Tasks extension from the wire-incompatible earlier task protocol."
+      },
+      {
+        "title": "CrewAI 1.15.54 (December 19)",
+        "url": "https://github.com/crewAIInc/crewAI/releases/tag/1.15.54",
+        "note": "Reviews an installation fix in the latest CrewAI release."
       }
     ],
-    "reviewSummary": "Reviewed the December 18 gh-aw pre-release, its engineering post and migration guide, and the upstream OpenTelemetry conventions. This adds a telemetry compatibility test to the earlier cost and failure reporting guidance. The mapping is specific to the built-in gh-aw instrumentation covered by the release. Check the conventions and pricing definitions actually emitted by other runtimes.",
-    "reviewed": "2026-12-19",
-    "updated": "2026-12-19"
+    "reviewSummary": "Reviewed Agno and the MCP Python SDK releases from December 18, the Agno task implementation, the SDK roadmap, and the December 19 CrewAI maintenance release. This adds a concrete protocol-level continuation pattern to earlier guidance on long-running sessions. The new behavior depends on the negotiated extension, the installed server and client versions, and whether task state persists through restarts.",
+    "reviewed": "2026-12-20",
+    "updated": "2026-12-20"
   },
-  "featuredSystemId": "grounded-document-question-answering",
+  "featuredSystemId": "agent-tool-approval-service",
   "trendHistory": [
+    {
+      "title": "Test agent telemetry queries when the schema changes",
+      "intro": "The December 18 GitHub Agentic Workflows v1.4.15 pre-release makes its newer OpenTelemetry GenAI conventions the default. Recompiled workflows can export different span names and fields, including a changed definition of input-token totals. Existing dashboards and budget alerts need a migration even when the agent workflow behaves exactly as before.",
+      "points": [
+        {
+          "title": "Treat telemetry as a versioned contract",
+          "text": "Inventory the queries that count invocations, errors, and token usage. Record the exporter version and schema for each fixture. In this release, the agent span now uses the invoke_agent operation, and successful spans can use UNSET status. Make dashboards recognize the appropriate invocation and success fields for each schema."
+        },
+        {
+          "title": "Normalize usage before calculating cost",
+          "text": "Check what each exporter includes in its input-token total. In the newer gh-aw schema, that total includes cache-read and cache-write tokens once when known. An old formula that adds cached counts again could inflate usage. For a test fixture with 100 uncached, 40 cache-read, and 10 cache-write input tokens, the normalized total should be 150. Preserve missing values as unknown and use pricing categories appropriate to the provider."
+        },
+        {
+          "title": "Compare old and new exports on the same fixture",
+          "text": "Run fixed agent tasks against both versions with their export settings recorded. Confirm that each logical invocation is counted once and that normalized token counts match the known usage. Update queries to recognize both shapes while historical data remains in the backend. This gh-aw release offers a temporary compatibility setting for the older shape while teams migrate. Avoid combining duplicate exports into the same aggregate."
+        }
+      ],
+      "sourceTitle": "GitHub Agentic Workflows · v1.4.15 pre-release",
+      "sourceUrl": "https://github.com/github/gh-aw/releases/tag/v1.4.15",
+      "readingTitle": "GitHub Agentic Workflows · GenAI telemetry migration",
+      "readingUrl": "https://github.github.com/gh-aw/guides/opentelemetry-genai-migration/",
+      "readingSummary": "Maps the previous and current span, metric, and usage attributes and explains the temporary compatibility setting.",
+      "sources": [
+        {
+          "title": "GitHub Agentic Workflows v1.4.15",
+          "url": "https://github.com/github/gh-aw/releases/tag/v1.4.15",
+          "note": "Announces the new telemetry defaults and other runtime changes in this pre-release."
+        },
+        {
+          "title": "December 18 engineering post on GenAI telemetry",
+          "url": "https://github.github.io/gh-aw/blog/2026-12-18-opentelemetry-genai-semantic-conventions/",
+          "note": "Explains the reason for changing the default and the scope of the compatibility option."
+        },
+        {
+          "title": "GenAI semantic conventions migration guide",
+          "url": "https://github.github.com/gh-aw/guides/opentelemetry-genai-migration/",
+          "note": "Lists the old and current attribute meanings, including how cached input is counted."
+        },
+        {
+          "title": "OpenTelemetry GenAI attribute registry",
+          "url": "https://opentelemetry.io/docs/specs/semconv/registry/attributes/gen-ai/",
+          "note": "Provides the upstream convention context and links to the GenAI standards repository."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 18 gh-aw pre-release, its engineering post and migration guide, and the upstream OpenTelemetry conventions. This adds a telemetry compatibility test to the earlier cost and failure reporting guidance. The mapping is specific to the built-in gh-aw instrumentation covered by the release. Check the conventions and pricing definitions actually emitted by other runtimes.",
+      "reviewed": "2026-12-19",
+      "updated": "2026-12-19"
+    },
     {
       "title": "Recalibrate routing thresholds when an agent classifier changes",
       "intro": "Google’s ADK Python 2.17.0 release on December 17 changes the default Gemini Decisions classifier model to gemini-decision-2. It also supports batching questions. A score threshold that worked with the previous classifier can select a different branch after the upgrade, even when the workflow code stays the same.",
