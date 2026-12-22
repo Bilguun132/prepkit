@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-21T07:58:22+08:00",
+  "lastUpdated": "2026-12-22T08:04:09+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -7968,6 +7968,187 @@
         ],
         "verify": "Load-test closing-time submissions, expire attempts with unsent drafts, race saves and closure, drop an accepted submission response, and replay grading jobs. Check the frozen answers and recompute each score from its pinned versions."
       }
+    },
+    "multi-tenant-api-gateway": {
+      "intro": "Use horizontally scaled gateways as the request data plane. Keep desired routing configuration in a control plane and check current access independently of the gateway’s installed routes.",
+      "sections": [
+        {
+          "title": "Scope the API and its trust boundary",
+          "body": "Clients call tenant-scoped HTTP APIs behind a single entry point. Operators manage routes, allowed methods, upstream targets, and timeouts. Support authentication, routing, upstream connection limits, and observable failures. Backend services still enforce access to their own records. Quota algorithms, public CDN caching, and backend business logic are outside this case."
+        },
+        {
+          "title": "Authorize and route one request",
+          "body": "A load balancer sends a request to an Envoy gateway in the same region. Verify the client token signature, expected issuer and audience, and expiry using configured identity-provider keys. Strip untrusted client-supplied identity and routing headers. Match the normalized path and method to a service operation using the installed route. Calls such as GET /tenants/t1/orders also require an authorization check for the caller, tenant t1, and orders-read operation. An ext_authz service checks current tenant membership and allowed operations. If it cannot establish permission, the gateway rejects the request. Only then forward over an authenticated connection to a healthy endpoint in the chosen upstream cluster. Preserve the authorized operation and route through forwarding. The upstream checks its own resource-level permission. Return the result with a trace ID."
+        },
+        {
+          "title": "Publish routes with a versioned control plane",
+          "body": "Store immutable route revisions and operator audit records in PostgreSQL. The control service validates route conflicts, service references, authentication requirements, and timeout bounds before distributing Envoy xDS resources. Add a new service cluster and its endpoints before switching routes to reference it. Push to a small gateway cohort, track per-resource ACKs and NACKs, and run synthetic requests through that cohort. An ACK indicates acceptance of a resource, while successful routing needs its own test. Promote the revision gradually and remove unused old clusters only after dependent routes move. Track each resource family independently. An update can be partly accepted while a related resource fails. Inspect the actual installed configuration, keep the last valid resources serving traffic, and distribute a corrected or rollback revision."
+        },
+        {
+          "title": "Keep routing outages and access revocation separate",
+          "body": "With no resource expiration configured, gateways normally continue using their last accepted routing resources during a management-service disconnect. The active configuration is a derived view of the authoritative desired revision. A lagging gateway may still have a previously valid route, so the authorization service independently checks the currently allowed operation and tenant before each forward. Disabling an operation forbids its use even before routing propagation finishes. Authorization failures deny affected requests. Keep the auth service replicated and practice its failure behavior. Use a shared normalization and operation identity across route matching and authorization, and prevent external clients from directly reaching private upstreams."
+        },
+        {
+          "title": "Limit upstream failure and verify the rollout",
+          "body": "Use per-route total and per-attempt timeouts, upstream health checks, and per-cluster limits on outstanding requests. A busy upstream should receive backpressure while other clusters still serve work. Permit automatic retries only for a documented retry-safe operation, such as a read, and cap them within the original request deadline and a retry budget. A mutation with an ambiguous response requires its own idempotency contract before retrying. Track p95 latency, authorization errors, upstream failures, retry volume, overload rejections, and active config versions. Load-test one slow service, a rejected route revision, a disconnected management server, and access revocation while old routes remain installed."
+        }
+      ],
+      "board": [
+        {
+          "title": "Authorize and route a request",
+          "steps": [
+            {
+              "name": "API client and load balancer",
+              "detail": "Send GET /tenants/t1/orders and the caller’s identity token."
+            },
+            {
+              "name": "Envoy gateway",
+              "detail": "Validates the token and matches the request to a known operation.",
+              "stackIds": [
+                "envoy"
+              ]
+            },
+            {
+              "name": "Authorization service",
+              "detail": "Checks current tenant membership and operation access.",
+              "stackIds": [
+                "authz",
+                "catalog"
+              ]
+            },
+            {
+              "name": "Envoy upstream cluster",
+              "detail": "Uses a healthy endpoint and enforces route deadlines and cluster limits.",
+              "stackIds": [
+                "envoy"
+              ]
+            },
+            {
+              "name": "Orders service",
+              "detail": "Enforces its record permissions and returns the response."
+            }
+          ]
+        },
+        {
+          "title": "Publish a route revision",
+          "steps": [
+            {
+              "name": "Platform operator",
+              "detail": "Proposes an authenticated route change."
+            },
+            {
+              "name": "Configuration API and catalog",
+              "detail": "Validates and saves the desired route revision.",
+              "stackIds": [
+                "catalog"
+              ]
+            },
+            {
+              "name": "xDS management service",
+              "detail": "Adds dependent cluster resources, then distributes the route revision.",
+              "stackIds": [
+                "envoy"
+              ]
+            },
+            {
+              "name": "Gateway cohort",
+              "detail": "Reports accepted or rejected resources and passes route probes before expansion.",
+              "stackIds": [
+                "envoy"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Handle an unhealthy upstream or stale route",
+          "steps": [
+            {
+              "name": "Authorization service",
+              "detail": "Rejects a disabled operation even if an older route remains present.",
+              "stackIds": [
+                "authz",
+                "catalog"
+              ]
+            },
+            {
+              "name": "Envoy gateway",
+              "detail": "Returns a bounded error when the upstream is unavailable or overloaded.",
+              "stackIds": [
+                "envoy"
+              ]
+            },
+            {
+              "name": "Control plane",
+              "detail": "Uses resource status and synthetic traffic to correct a rejected rollout.",
+              "stackIds": [
+                "envoy",
+                "catalog"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "envoy",
+          "name": "Envoy Proxy and gRPC xDS",
+          "role": "Regional HTTP routing, JWT authentication, discovery, upstream health checks, timeouts, and circuit-breaking limits.",
+          "reason": "xDS distributes resource changes and reports acceptance or rejection. Envoy can apply upstream limits and retry budgets per cluster to protect overloaded services.",
+          "tradeoff": "Configuration arrives asynchronously and resource ACKs do not prove end-to-end routing. Circuit-breaking limits operate per gateway and cluster, so measure aggregate upstream load.",
+          "highlight": true
+        },
+        {
+          "id": "authz",
+          "name": "Envoy ext_authz and authorization service",
+          "role": "Checks the current caller, tenant, and requested operation before forwarding.",
+          "reason": "A per-request decision can reject a disabled operation even while a gateway has an older route. The filter can reject when its authorization dependency fails.",
+          "tradeoff": "Adds a network hop and an availability dependency. Use bounded timeouts and fail closed for protected requests.",
+          "highlight": true
+        },
+        {
+          "id": "catalog",
+          "name": "PostgreSQL route and policy catalog",
+          "role": "Authoritative desired route revisions, access policies, and operator audit records.",
+          "reason": "Transactional updates and versioned rows provide a reproducible configuration source. Gateway resources are derived from the catalog.",
+          "tradeoff": "Policy reads are on the protected request path, so index caller, tenant, and operation lookups and measure authorization latency independently of routing."
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Authenticate tenant-scoped API requests, authorize and route them to services, publish route changes, and handle upstream failure.",
+        "constraints": "A stale route must still pass current access checks. Gateways may temporarily differ in configuration version. Requests need bounded deadlines and retries.",
+        "outOfScope": "Billing and quota algorithms, business record logic, and caching public web content.",
+        "entities": "Caller, tenant, operation ID, route rule, upstream cluster and endpoint, desired route revision, gateway resource status, authorization policy.",
+        "interfaces": [
+          {
+            "call": "GET /tenants/{tenant}/orders",
+            "purpose": "Example protected service request through the gateway."
+          },
+          {
+            "call": "PUT /control/routes/{id}",
+            "purpose": "Validate and record a new desired route revision."
+          },
+          {
+            "call": "GET /control/rollouts/{revision}",
+            "purpose": "Show observed gateway revisions, rejected resources, and route probe status."
+          },
+          {
+            "call": "CheckAccess(caller, tenant, operation)",
+            "purpose": "Return the current authorization decision before forwarding."
+          }
+        ],
+        "baseline": "Validate the incoming identity, match a route, and check current tenant access. Forward to a healthy upstream within a deadline. Store desired routes in a catalog and distribute them to gateways via xDS in dependency order.",
+        "deepDives": [
+          {
+            "question": "How can a route update proceed without interrupting traffic?",
+            "response": "Install new dependencies before directing traffic to them. Use an incremental rollout with resource ACK and NACK tracking plus real route probes. Gateways can retain the last accepted configuration on disconnect. Keep operation-level authorization independent so configuration lag cannot grant revoked access."
+          },
+          {
+            "question": "What happens when one upstream becomes very slow?",
+            "response": "Set a request deadline and per-cluster outstanding and pending-request limits. Reject excess work and isolate unaffected clusters. Only retry by explicit route policy within the deadline and a retry budget. Measure aggregate load since local gateway limits do not form a global cap."
+          }
+        ],
+        "verify": "Send requests from many tenants, revoke one operation while a gateway uses an older route, force an xDS resource rejection, and inject upstream latency. Verify no protected request reaches an unauthorized operation, that healthy services remain responsive, and that retries remain bounded."
+      }
     }
   },
   "systems": [
@@ -8709,53 +8890,114 @@
         "Show how a deadline worker and a manual submit race without producing two final submissions.",
         "Explain how grading can be retried and reproduced using the exact exam version."
       ]
+    },
+    {
+      "id": "multi-tenant-api-gateway",
+      "title": "Design a multi-tenant API gateway",
+      "topic": "Dynamic routing, authoritative access decisions, and upstream overload",
+      "tag": "Advanced",
+      "scenario": "A SaaS platform has multiple backend services behind a single external API. The gateway must authenticate clients, route tenant requests to the correct service, absorb failures without overloading healthy services, and support route configuration changes during normal traffic.",
+      "guide": [
+        "Define the gateway’s responsibilities and how a request’s tenant and target service are established.",
+        "Trace a client request through authentication, authorization, routing, and the response.",
+        "Show how a new route configuration reaches many gateway replicas while traffic continues.",
+        "Explain how the gateway handles a failing upstream and a lost authentication or authorization dependency."
+      ]
     }
   ],
   "trend": {
-    "title": "Measure whether reviewers understand consequential agent decisions",
-    "intro": "OpenAI’s December 18 internal research report examined how well researchers understood decisions agents made during their own Codex sessions. It collected 540 comprehension questions from 94 researchers. For decisions judged most important, participants answered 51% of the questions they attempted correctly. A useful engineering follow-up is to test what a reviewer understood alongside whether the workflow succeeded.",
+    "title": "Recheck GUI elements before a computer-use agent acts",
+    "intro": "The December 21 Hermes Agent canary fixes a case where an element moved between observation and a foreground click. The position captured earlier could refer to a different control by the time the click was sent. Treat the observed UI as a snapshot that can become outdated.",
     "points": [
       {
-        "title": "Record decisions that change the task’s outcome",
-        "text": "Identify choices that affect interpretation or behavior, such as changing a data filter, an evaluation metric, or a cache expiry policy. Save the chosen value, its reason, and a link to the relevant trace or diff. Require the agent’s handoff to surface consequential changes so the reviewer can inspect them."
+        "title": "Bind an input action to the observed target",
+        "text": "Keep the window and element identity from the observation together with its context. Before sending element-directed input, obtain a fresh view and check the expected control’s role, label, and position. If it no longer matches, refresh the observation and let the agent reassess. For a consequential action, preserve the user’s approved intent when reassessing the target."
       },
       {
-        "title": "Evaluate the review itself",
-        "text": "Sample completed tasks and identify decisions from the underlying changes. Ask reviewers to describe what changed, why it matters, and what evidence they used. Compare their answers with the actual artifacts. Track the percentage of consequential decisions disclosed, reviewer comprehension including unsure answers, and whether the decisions passed the task’s evaluation."
+        "title": "Keep the checks when batching input",
+        "text": "A batch can reduce round trips, but the screen may change after each step. Keep action-level target and permission checks in the executor. Stop if a step cannot be confirmed and return enough progress information to identify the last action sent. Observe the resulting state before proceeding, especially for changes that could persist."
       },
       {
-        "title": "Test a decision summary against the old review flow",
-        "text": "For a matched set of engineering tasks, compare the usual completion summary with a version that includes the consequential decisions and supporting evidence. Measure understanding and review time using the same questions and scoring criteria. Use the results to decide which changes deserve a human checkpoint before continuing."
+        "title": "Test with a rearranging interface",
+        "text": "Use a disposable demo app with two navigation buttons. Move the controls after the initial observation, then attempt the original action. Confirm the stale reference is rejected and the current control is chosen only after a fresh observation. Also test a batch that changes layout midway. A freshness check reduces the race window, and a resulting-state check can help detect remaining mismatches."
       }
     ],
-    "sourceTitle": "OpenAI · December 18 study of human oversight in AI research",
-    "sourceUrl": "https://openai.com/index/human-oversight-of-ai-research/",
-    "readingTitle": "OpenAI · Measures of human oversight and understanding",
-    "readingUrl": "https://openai.com/index/human-oversight-of-ai-research/",
-    "readingSummary": "Describes the study’s comprehension questionnaire, the distinction between attempted and unsure responses, and the limitations of retrospective measurement.",
+    "sourceTitle": "Hermes Agent · December 21 canary",
+    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261221T065238Z-v1.0.8",
+    "readingTitle": "Hermes Agent · Foreground element freshness fix",
+    "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/b833b1e7b6fd1b0d319234cd55c73d4406da093c",
+    "readingSummary": "Explains the stale-target failure, the fresh element comparison, and which input paths the change covers.",
     "sources": [
       {
-        "title": "OpenAI, Staying in the loop (December 18)",
-        "url": "https://openai.com/index/human-oversight-of-ai-research/",
-        "note": "Reports retrospective comprehension results from internal researchers using Codex."
+        "title": "Hermes Agent December 21 canary",
+        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261221T065238Z-v1.0.8",
+        "note": "Includes the element freshness fix and support for ordered input batches."
       },
       {
-        "title": "Pydantic AI v2.83.0 (December 19)",
-        "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.83.0",
-        "note": "Adds trace fields for used capabilities and toolsets and marks when tool output has been shortened. These can help reviewers find relevant execution evidence."
+        "title": "Hermes foreground element freshness implementation",
+        "url": "https://github.com/NousResearch/hermes-agent/commit/b833b1e7b6fd1b0d319234cd55c73d4406da093c",
+        "note": "Checks the observed control against the current window before supported foreground element input."
       },
       {
-        "title": "OpenAI Agents SDK v0.28.0 (December 18)",
-        "url": "https://github.com/openai/openai-agents-python/releases/tag/v0.28.0",
-        "note": "Reviewed its per-agent approval feature and session renewal changes as related runtime controls."
+        "title": "Hermes ordered input batch implementation",
+        "url": "https://github.com/NousResearch/hermes-agent/commit/af74fa166cd85748ebab79910d1a3643500edd64",
+        "note": "Preserves the single-action dispatch checks for each step and stops the sequence on a failed step."
+      },
+      {
+        "title": "AG-UI December 20 release",
+        "url": "https://github.com/ag-ui-protocol/ag-ui/releases/tag/release/2026-12-20",
+        "note": "Reviewed its independent stream and cancellation-handling fixes."
       }
     ],
-    "reviewSummary": "Reviewed OpenAI’s December 18 human oversight report and the subsequent SDK releases. The study suggests testing reviewer comprehension directly. Its participants were internal researchers, its questions concerned past sessions, and the reported 51% applies to attempted questions for the highest-rated decisions. The results do not establish an accuracy rate for other engineering teams or the effect of a particular review interface.",
-    "reviewed": "2026-12-21",
-    "updated": "2026-12-21"
+    "reviewSummary": "Reviewed the December 21 Hermes canary and its two computer-use changes, alongside the December 20 AG-UI release. The new practice is to test stale observations at the actual input boundary. The Hermes refresh check is specific to supported foreground element-addressed actions. The evidence does not establish protection for coordinate-only inputs or eliminate all changes between a fresh read and dispatch.",
+    "reviewed": "2026-12-22",
+    "updated": "2026-12-22"
   },
-  "featuredSystemId": "timed-exam-submission",
+  "featuredSystemId": "multi-tenant-api-gateway",
   "trendHistory": [
+    {
+      "title": "Measure whether reviewers understand consequential agent decisions",
+      "intro": "OpenAI’s December 18 internal research report examined how well researchers understood decisions agents made during their own Codex sessions. It collected 540 comprehension questions from 94 researchers. For decisions judged most important, participants answered 51% of the questions they attempted correctly. A useful engineering follow-up is to test what a reviewer understood alongside whether the workflow succeeded.",
+      "points": [
+        {
+          "title": "Record decisions that change the task’s outcome",
+          "text": "Identify choices that affect interpretation or behavior, such as changing a data filter, an evaluation metric, or a cache expiry policy. Save the chosen value, its reason, and a link to the relevant trace or diff. Require the agent’s handoff to surface consequential changes so the reviewer can inspect them."
+        },
+        {
+          "title": "Evaluate the review itself",
+          "text": "Sample completed tasks and identify decisions from the underlying changes. Ask reviewers to describe what changed, why it matters, and what evidence they used. Compare their answers with the actual artifacts. Track the percentage of consequential decisions disclosed, reviewer comprehension including unsure answers, and whether the decisions passed the task’s evaluation."
+        },
+        {
+          "title": "Test a decision summary against the old review flow",
+          "text": "For a matched set of engineering tasks, compare the usual completion summary with a version that includes the consequential decisions and supporting evidence. Measure understanding and review time using the same questions and scoring criteria. Use the results to decide which changes deserve a human checkpoint before continuing."
+        }
+      ],
+      "sourceTitle": "OpenAI · December 18 study of human oversight in AI research",
+      "sourceUrl": "https://openai.com/index/human-oversight-of-ai-research/",
+      "readingTitle": "OpenAI · Measures of human oversight and understanding",
+      "readingUrl": "https://openai.com/index/human-oversight-of-ai-research/",
+      "readingSummary": "Describes the study’s comprehension questionnaire, the distinction between attempted and unsure responses, and the limitations of retrospective measurement.",
+      "sources": [
+        {
+          "title": "OpenAI, Staying in the loop (December 18)",
+          "url": "https://openai.com/index/human-oversight-of-ai-research/",
+          "note": "Reports retrospective comprehension results from internal researchers using Codex."
+        },
+        {
+          "title": "Pydantic AI v2.83.0 (December 19)",
+          "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.83.0",
+          "note": "Adds trace fields for used capabilities and toolsets and marks when tool output has been shortened. These can help reviewers find relevant execution evidence."
+        },
+        {
+          "title": "OpenAI Agents SDK v0.28.0 (December 18)",
+          "url": "https://github.com/openai/openai-agents-python/releases/tag/v0.28.0",
+          "note": "Reviewed its per-agent approval feature and session renewal changes as related runtime controls."
+        }
+      ],
+      "reviewSummary": "Reviewed OpenAI’s December 18 human oversight report and the subsequent SDK releases. The study suggests testing reviewer comprehension directly. Its participants were internal researchers, its questions concerned past sessions, and the reported 51% applies to attempted questions for the highest-rated decisions. The results do not establish an accuracy rate for other engineering teams or the effect of a particular review interface.",
+      "reviewed": "2026-12-21",
+      "updated": "2026-12-21"
+    },
     {
       "title": "Treat long-running MCP tool calls as tasks with their own lifecycle",
       "intro": "Agno 3.3.5 adds agent runs exposed as MCP tasks. On supported clients, the AgentOS server can return a task ID while the run continues, and can surface a paused input request through the task. A tool integration can now keep the server-owned task handle separately from the connection while it waits for the result.",

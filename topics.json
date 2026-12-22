@@ -2202,11 +2202,12 @@
       "id": "trees",
       "title": "Tree traversal",
       "subtitle": "Follow child links in the order the question needs.",
-      "summary": "Breadth-first search finishes a row before going deeper. Depth-first search finishes one branch before moving to the next.",
+      "summary": "Breadth-first search visits nodes row by row. Depth-first search explores branches, and its recursive calls can combine child results or carry ancestor constraints. Choose the traversal according to what the question needs to know at each node.",
       "principles": [
         "Use a queue for level order. Add only real children and record the queue size before each level.",
         "Use depth-first search when you can combine answers from child subtrees or pass a constraint down a branch.",
-        "In a binary search tree, each value must obey the bounds set by all of its ancestors."
+        "In a binary search tree, each value must obey the bounds set by all of its ancestors.",
+        "For a recursive tree answer, define exactly what each call returns. To find the lowest shared ancestor of two targets, combine the results returned by the left and right branches."
       ],
       "conceptFrames": {
         "items": [
@@ -2321,7 +2322,8 @@
               "If the root is missing, return an empty list. Otherwise, put 3 in the queue.",
               "The queue size is 1. Remove 3, record [3], and add its children 9 and 20.",
               "The queue size is 2. Remove 9 and 20. Add no nodes for 9, then add 15 and 7 for 20. Record [9, 20].",
-              "The queue size is 2 again. Remove 15 and 7 and record [15, 7]. Both are leaves, so the queue is now empty."
+              "The queue size is 2 again. Remove 15 and 7 and record [15, 7]. Both are leaves, so the queue is now empty.",
+              "Quick check. If 9 has one child 4, what does the third row become? [4, 15, 7]. The queue adds the earlier parent’s children first."
             ],
             "whyItWorks": "Real children go behind the rest of their parents’ row. Processing exactly the number of nodes counted at the start of the row keeps the children for the next round.",
             "cost": "O(n) time for n nodes. The queue uses O(w) extra space, where w is the number of nodes in the widest row. The returned rows hold n values.",
@@ -2395,7 +2397,8 @@
               "Define depth(None) = 0. If a node has two empty links, it returns 1.",
               "Follow the left branch to 5. It is a leaf and returns 1.",
               "Back at 4, add one to max(1, 0) to get 2. Back at 2, add one to max(2, 0) to get 3.",
-              "The right branch is the leaf 3, so it returns 1. The root returns 1 + max(3, 1) = 4."
+              "The right branch is the leaf 3, so it returns 1. The root returns 1 + max(3, 1) = 4.",
+              "Quick check. If node 5 is removed, what is the new longest root-to-leaf path? 1 → 2 → 4 uses three nodes, so the depth is 3."
             ],
             "whyItWorks": "A path starting at a real node counts that node once, then continues into one child subtree. Only the longer option can give the maximum.",
             "cost": "O(n) time. Recursive DFS keeps O(h) calls on the stack for a tree of depth h. A very deep Python tree can exceed the recursion limit, so an explicit stack of nodes and depths is another option.",
@@ -2457,11 +2460,106 @@
               "Start the root with no lower or upper bound. Value 5 is allowed.",
               "Check node 3 against the upper bound 5. Its empty children pass.",
               "Check node 7 against the lower bound 5. It passes and gives its left subtree an upper bound of 7.",
-              "Check node 4 against both bounds. It must be greater than 5 and less than 7. It fails, so return False."
+              "Check node 4 against both bounds. It must be greater than 5 and less than 7. It fails, so return False.",
+              "Quick check. If the 4 below node 7 becomes 6, is the tree valid? Yes. 6 satisfies both constraints 5 < 6 < 7, and all the other nodes already fit their ranges."
             ],
             "whyItWorks": "Each check uses the intersection of all the constraints met on the path from the root. A node that lies inside that range satisfies every ancestor’s rule.",
             "cost": "O(n) time in the worst case and O(h) extra space for the DFS stack, where h is the maximum depth.",
             "pitfall": "Checking 4 against its parent 7 alone would pass. Keep the lower bound inherited from 5, and use strict inequalities so duplicates fail."
+          }
+        },
+        {
+          "title": "Lowest Common Ancestor of a Binary Tree",
+          "number": 236,
+          "url": "https://leetcode.com/problems/lowest-common-ancestor-of-a-binary-tree/",
+          "difficulty": "Medium",
+          "prompt": "Given two existing nodes in a binary tree, find the deepest node that lies on both of their paths back to the root.",
+          "why": "Search both child branches. If they each return a target, the current node is the meeting point. If only one returns a node, carry that result up the tree.",
+          "walkthrough": {
+            "input": "Root 3 has children 5 and 1. Node 5 has children 6 and 2. Node 2 has children 7 and 4. All other nodes are leaves. Targets p = node 6 and q = node 4.",
+            "output": "Node 5. The paths from the root are 3 → 5 → 6 and 3 → 5 → 2 → 4.",
+            "steps": [
+              "Define search(node) to return None when neither target is in this subtree. Otherwise it returns one found target, or the deepest node that is already the ancestor of both. A call on None returns None. If the current node is either target, return that node directly. The problem guarantees both targets exist in the original tree.",
+              "Start at 3 and go left to 5. Search its left child 6. This is p, so return node 6 to the call at node 5.",
+              "Go right from 5 to node 2. Its left child 7 is a leaf and matches neither target, so it returns None. Its right child 4 is q, so it returns node 4. Only one child returned a node, so the call at 2 returns node 4.",
+              "Back at node 5, the left result is 6 and the right result is 4. The targets are in different branches of 5, so return node 5. No node strictly below 5 can cover both branches.",
+              "The right child of the root, node 1, returns None. The root passes the single left result, node 5, up as the final answer.",
+              "Quick check. If the targets are node 5 and node 4, what is the answer? Node 5. A node counts as its own ancestor, so returning 5 when you encounter it is correct when the other target is below it."
+            ],
+            "whyItWorks": "An empty subtree contributes nothing. A target contributes itself, which also covers the case where one target is an ancestor of the other. When both child results are nonempty, the current node is the first point connecting the two branches. When a single child has a result, the current node passes that result upward, preserving its depth.",
+            "cost": "There are n nodes and each is visited at most once, so the worst-case time is O(n). Recursive calls use O(h) extra space for tree height h. For a very deep tree, an iterative traversal can record parent references and find the first common node by following both ancestor paths.",
+            "pitfall": "Compare the actual target nodes. Return the node itself, preserving the result from the deeper subtree. This short-circuit version assumes both targets exist, as guaranteed by this problem."
+          },
+          "visual": {
+            "items": [
+              3,
+              5,
+              1,
+              6,
+              2,
+              7,
+              4
+            ],
+            "frames": [
+              {
+                "active": [
+                  0,
+                  1,
+                  2
+                ],
+                "state": "3 → (5, 1). 5 → (6, 2). 2 → (7, 4)",
+                "caption": "Tiles name nodes. The target nodes are 6 and 4. Start a search from 3."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  3
+                ],
+                "state": "Search 3 → 5 → 6. Return 6",
+                "caption": "The left child of 5 is the first target, so its recursive call returns that node."
+              },
+              {
+                "active": [
+                  4,
+                  5
+                ],
+                "state": "Search 2 → 7. Return None",
+                "caption": "The leaf 7 is neither target, and its two empty child links return None."
+              },
+              {
+                "active": [
+                  4,
+                  6
+                ],
+                "state": "Search 2 → 4. Return 4",
+                "caption": "This is the other target. Node 2 has one nonempty result and returns 4."
+              },
+              {
+                "active": [
+                  1,
+                  3,
+                  6
+                ],
+                "state": "At 5: left = 6, right = 4. Return 5",
+                "caption": "Both branches contain a target. The current node is their deepest shared ancestor."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "Search 1. Return None",
+                "caption": "The root’s right child is a leaf with neither target."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "At 3: left = 5, right = None. Result 5",
+                "caption": "The root has only one nonempty child result and passes node 5 through unchanged."
+              }
+            ]
           }
         }
       ],
@@ -2487,13 +2585,27 @@
           {
             "term": "Binary search tree (BST)",
             "definition": "A binary tree with a rule for every node. All values in its left subtree are smaller, and all in its right subtree are larger."
+          },
+          {
+            "term": "Ancestor",
+            "definition": "A node on the path from the root to a target node. In the lowest common ancestor problem, a node also counts as its own ancestor."
+          },
+          {
+            "term": "Lowest common ancestor",
+            "definition": "The deepest node that is an ancestor of both target nodes."
+          },
+          {
+            "term": "Postorder DFS",
+            "definition": "Handle the children before their parent. This makes it possible to combine their answers at the parent."
           }
         ],
         "steps": [
-          "Start by drawing the child links. Leave missing children as empty links. The LeetCode editor gives you a root node with left and right references.",
-          "Ask what the result depends on. Rows suggest BFS. Paths, answers from children, and constraints passed to children suggest DFS.",
-          "For preorder DFS, visit the current node before its children. The animation adds the right child before the left child so the left child comes off the stack first.",
-          "For level order, put the root in a queue and append children to the end as you visit their parents. To group the result, count how many nodes are already waiting at the start of each level."
+          "Draw the child links. The LeetCode editor gives you a root node with left and right references. Leave missing children empty.",
+          "For preorder DFS of the example, put root 8 on a stack. Take it out and push 12, then 4. The stack takes the last-added item first, so visit 4 next.",
+          "When you visit 4, add its only child 6. Visit 6, then take the waiting node 12. You have visited [8, 4, 6, 12].",
+          "For level order, use a queue. Record how many nodes are waiting at the start of a level before adding their children. The order here is [8, 4, 12, 6].",
+          "For a result that depends on its children, recurse into the left and right subtrees and combine what they return. The new ancestor problem uses this approach to find the point where the two targets’ paths meet.",
+          "A traversal that visits every node once takes O(n) time. A recursive DFS uses O(h) additional space for h levels of calls. A level-order BFS queue uses O(w) space, where w is the largest number of nodes in a level."
         ],
         "check": {
           "question": "Root 8 has children 4 and 12. Node 4 has a right child 6. Which node follows 4 in preorder DFS? Which follows 4 in level order?",
@@ -8683,5 +8795,5 @@
       }
     }
   ],
-  "featuredTopicId": "sliding-window"
+  "featuredTopicId": "trees"
 }
