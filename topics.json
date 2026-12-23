@@ -1602,12 +1602,13 @@
       "id": "stack",
       "title": "Stacks",
       "subtitle": "Keep the newest unfinished item at the top.",
-      "summary": "A stack is a list you add to and remove from at only one end. It helps when the most recent unfinished item should be resolved first, such as the opening bracket of an expression inside another expression.",
+      "summary": "A stack adds and removes items at the same end. It can track nested opening brackets, values of unfinished arithmetic expressions, or indices waiting for a future event. The most recent pending item is accessible first.",
       "principles": [
         "In Python, use append() to push, pop() to remove the top, and stack[-1] to peek when the stack is nonempty.",
         "Decide what each entry remembers. A bracket problem needs a character. A waiting-time problem needs an index.",
         "Use a plain stack when nesting determines the order. Use a monotonic stack when a value comparison determines which pending items can be resolved.",
-        "When each input position enters the stack once and leaves at most once, all pushes and pops together take linear time."
+        "When each input position enters the stack once and leaves at most once, all pushes and pops together take linear time.",
+        "For expressions written with operators after their operands, push numbers and pop the two most recent results when an operator appears. Push their combined result."
       ],
       "conceptFrames": {
         "items": [
@@ -1703,7 +1704,8 @@
             "steps": [
               "Push ( at index 0. Push [ at index 1 on top of it.",
               "At index 2, ] matches [. Pop [ and leave ( on the stack.",
-              "At index 3, ) matches (. Pop it. The empty stack confirms all openings closed in order."
+              "At index 3, ) matches (. Pop it. The empty stack confirms all openings closed in order.",
+              "Quick check. Does \"([)]\" pass? No. When ) arrives the top is [, whose matching closing bracket is ]."
             ],
             "whyItWorks": "At each step the stack lists the opening brackets that still need a close. A pair inside another pair has to close first, which is exactly the order a stack gives.",
             "cost": "O(n) time because each character is read once. Up to O(n) extra space for unmatched openings.",
@@ -1778,7 +1780,8 @@
               "Store (value, minimum so far) at every depth. The first push stores (4, 4).",
               "Each push of 2 stores (2, 2). The earlier pairs stay as they were.",
               "After the first pop the top is still (2, 2). After the second it is (4, 4).",
-              "Return the second number of the top pair from getMin(). Return the first from top()."
+              "Return the second number of the top pair from getMin(). Return the first from top().",
+              "Quick check. After pushing 4 and the two 2s, how many times must you pop before getMin() returns 4 again? Twice, because either of the two copies of 2 keeps the minimum at 2."
             ],
             "whyItWorks": "Each pair summarizes the stack exactly as it was when that item became the top. Popping restores a previous depth with its minimum already saved.",
             "cost": "O(1) stack operations in the usual interview model. Python list append is amortized O(1) because it occasionally grows the list. O(n) space for n stored items.",
@@ -1844,11 +1847,113 @@
               "Initialize all waits to zero. Store the indices of days 0 and 1 because day 1 does not resolve day 0.",
               "Keep day 1 pending when day 2 is equal. The stack now holds indices 0, 1, 2 with temperatures 73, 71, 71.",
               "At day 3, pop pending days 2, 1, and 0. Write waits of 1, 2, and 3 days at their respective positions. Push day 3.",
-              "Day 4 is cooler, so add it to the stack. At the end, unresolved positions keep their zero waits."
+              "Day 4 is cooler, so add it to the stack. At the end, unresolved positions keep their zero waits.",
+              "Quick check. If the temperatures are [70, 70], what is the output? [0, 0]. Equal temperatures do not satisfy the strictly warmer rule."
             ],
             "whyItWorks": "Pending temperatures from bottom to top never increase. If the newest day is warmer than the top, it is the first warmer day that unresolved index has encountered. If the top is too warm, everything below it is at least as warm and can wait.",
             "cost": "O(n) time because there is one push and at most one pop per index. O(n) extra space if many days are still waiting.",
             "pitfall": "Use a strict greater-than check and store indices for day differences. Equal temperatures do not resolve each other."
+          }
+        },
+        {
+          "title": "Evaluate Reverse Polish Notation",
+          "number": 150,
+          "url": "https://leetcode.com/problems/evaluate-reverse-polish-notation/",
+          "difficulty": "Medium",
+          "prompt": "Evaluate an expression given as integer strings and arithmetic operators in postfix order. Integer division truncates toward zero.",
+          "why": "Push numeric tokens. Each operator consumes the two most recent results, then pushes the combined result. The first popped item is the right operand.",
+          "walkthrough": {
+            "input": "tokens = [\"4\", \"13\", \"5\", \"/\", \"-\", \"-7\", \"3\", \"/\", \"*\"].",
+            "output": "-4",
+            "steps": [
+              "Each token is either an integer or one of the four arithmetic operators. Reverse Polish notation places operators after their two operands. Begin with an empty stack.",
+              "Push 4, then 13, then 5. When / arrives, pop 5 as the right operand and 13 as the left. Compute 13 / 5 with the fractional part discarded, giving 2. Push 2, leaving [4, 2].",
+              "The next token is -. Pop right = 2 and left = 4. Compute 4 − 2 = 2 and push it. The stack is [2].",
+              "The token \"-7\" is a negative integer, so push −7. Push 3 next. Another / pops 3 and −7, producing −2 when the fraction is truncated toward zero. Push it, leaving [2, −2]. In Python, negative floor division would give −3. To truncate exactly, divide the absolute integer values with // and apply the sign.",
+              "The final * pops right = −2 and left = 2. Multiply them, push −4, and return the sole remaining value.",
+              "Quick check. What is the value of [\"2\", \"5\", \"-\"]? The right operand is 5 and the left is 2, so the answer is −3."
+            ],
+            "whyItWorks": "Each number on the stack represents a complete expression that has not yet been consumed by an operator. Postfix ordering ensures that an operator’s two operands have already been calculated and sit on top. Replacing them with their value preserves that meaning until just the full expression remains.",
+            "cost": "For n tokens, each token causes a constant number of stack operations, giving O(n) time in the problem’s fixed-size integer model. In the worst case the stack grows to O(n) entries.",
+            "pitfall": "Pop the right operand first. Subtraction and division depend on operand order. Detect operators by checking the exact token so a negative number like \"-7\" is recognized as an integer. Division must truncate toward zero."
+          },
+          "visual": {
+            "items": [
+              "4",
+              "13",
+              "5",
+              "/",
+              "-",
+              "-7",
+              "3",
+              "/",
+              "*"
+            ],
+            "frames": [
+              {
+                "active": [
+                  0
+                ],
+                "state": "Stack [4]",
+                "caption": "Push the first number. Stack values are shown from bottom to top."
+              },
+              {
+                "active": [
+                  1
+                ],
+                "state": "Stack [4, 13]",
+                "caption": "Push another number. There is no operator yet."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "Stack [4, 13, 5]",
+                "caption": "Push 5. The most recent two operands are 13 and 5."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "13 / 5 → 2. Stack [4, 2]",
+                "caption": "Pop 5 first, then 13. Discard the fractional part and push 2."
+              },
+              {
+                "active": [
+                  4
+                ],
+                "state": "4 − 2 = 2. Stack [2]",
+                "caption": "Pop the right operand 2, then the left operand 4. Their difference is 2."
+              },
+              {
+                "active": [
+                  5
+                ],
+                "state": "Stack [2, -7]",
+                "caption": "The token has digits after the minus sign. Push negative seven."
+              },
+              {
+                "active": [
+                  6
+                ],
+                "state": "Stack [2, -7, 3]",
+                "caption": "Push 3 so the next operator has its two operands."
+              },
+              {
+                "active": [
+                  7
+                ],
+                "state": "−7 / 3 → −2. Stack [2, -2]",
+                "caption": "Discard the fractional part toward zero, leaving negative two."
+              },
+              {
+                "active": [
+                  8
+                ],
+                "state": "2 × (−2) = −4. Stack [-4]",
+                "caption": "Multiply the remaining operands. The expression is complete and its value is negative four."
+              }
+            ]
           }
         }
       ],
@@ -1870,13 +1975,26 @@
           {
             "term": "Last in, first out",
             "definition": "The item added most recently is the first one you can remove."
+          },
+          {
+            "term": "Peek",
+            "definition": "Look at the top item without removing it. In Python this is stack[-1] when the stack is nonempty."
+          },
+          {
+            "term": "Operand",
+            "definition": "A value on which an operation works. In 4 − 2, the two operands are 4 and 2."
+          },
+          {
+            "term": "Postfix expression",
+            "definition": "An expression that puts each operator after its operands. For example, [\"3\", \"2\", \"+\"] represents 3 + 2."
           }
         ],
         "steps": [
-          "Start with an empty stack and read one character at a time.",
-          "When you read an opening bracket, push it onto the stack.",
-          "When you read a closing bracket, check the top. If the stack is empty or the bracket types differ, the string is invalid. Pop the top after a match.",
-          "After the last character, check that the stack is empty. Any item left on it still needs a closing bracket."
+          "Start with an empty stack. For the bracket example \"([])\", push the first opening bracket (, then push [ on top of it.",
+          "The next character ] matches the newest opener [, so pop that one. The remaining opener is (. The final ) matches it, so pop again.",
+          "If the next closing character has no matching top, the string fails. At the end, the empty stack means every opening has been closed correctly.",
+          "For an arithmetic expression with operators after their operands, store unfinished numeric results on a stack. An operator combines the top two and pushes one result back. For [\"4\", \"2\", \"-\"], the 2 is popped first but belongs on the right of the subtraction.",
+          "A stack using a Python list has amortized O(1) push and O(1) pop from the end. In these examples each input token requires at most a constant number of operations, so the scan takes O(n) time and stores up to O(n) items."
         ],
         "check": {
           "question": "Is ([)] valid? Which character makes the decision?",
@@ -8909,5 +9027,5 @@
       }
     }
   ],
-  "featuredTopicId": "prefix-sums"
+  "featuredTopicId": "stack"
 }

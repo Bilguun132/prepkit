@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-23T07:59:49+08:00",
+  "lastUpdated": "2026-12-24T07:59:11+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -8306,6 +8306,192 @@
         ],
         "verify": "Compare incremental values and errors against a full evaluation for randomized edit sequences. Include formula-reference changes and a cycle. Commit revision 13 before a slow revision 12 finishes, restart a worker, and verify the latest calculated revision never regresses."
       }
+    },
+    "tamper-evident-audit-log": {
+      "intro": "Accept events into a durable per-stream sequence. Seal contiguous segments with a linked digest and independent signed checkpoint. Project the sealed records into a searchable index.",
+      "sections": [
+        {
+          "title": "Define the event and retention contract",
+          "body": "Trusted services emit an event with tenant, producer, event ID, actor, action, target reference, occurrence time, and a bounded set of audit fields. Require a durable receipt and a search interface for authorized auditors. Choose a 90-day retention policy for this example. Order events by acceptance within a producer stream, preserving occurrence timestamps for investigation. Scope the integrity guarantee to records that have been sealed and independently checkpointed. The service records reported actions and their provenance. Verification of whether an upstream event was truthful remains an upstream responsibility."
+        },
+        {
+          "title": "Accept a logical event once",
+          "body": "Store an append-only acceptance ledger in PostgreSQL. Use a unique key for tenant, producer, and event ID. Assign a sequence number under the producer stream’s counter lock and persist the event and receipt in the same transaction. Identical retries return the receipt. Reject reuse of the ID with a different payload. A receipt confirms durable database acceptance, and the status also shows whether the event is archived. Separate streams let producers advance independently. Batch acceptance when necessary to reduce time spent on a stream counter."
+        },
+        {
+          "title": "Seal a contiguous segment and make retries recoverable",
+          "body": "An archive worker reserves the next contiguous range of accepted events, such as sequences 101 through 120, and records its immutable range and previous segment digest. Build deterministic versioned bytes for the segment, containing its stream identity, range, prior digest, and ordered events. Hash the bytes with SHA-256. Store the object in an S3 versioned bucket with Object Lock for the remaining retention period or longer. Use a deterministic object key and a conditional create, and retain the returned version ID. If the response is lost, retrieve the existing object and compare its digest and retention before recording the seal. A conflicting object requires reconciliation. Commit the segment manifest and new sealed head together only if they extend the expected prior head. A retry converges on the same segment."
+        },
+        {
+          "title": "Anchor verification independently",
+          "body": "After sealing, have a separate checkpointing role verify the segment and its link to the last trusted checkpoint. Sign a record identifying the tenant, stream, sequence range, object version, and digest using an asymmetric AWS KMS signing key. Store the checkpoint independently with retention and restricted access. An auditor verifies the signature with its trusted public key, reads the pinned object version, recomputes its digest, and checks contiguous sequence ranges and links across the retained segments. A known checkpoint lets the auditor detect altered bytes or a missing suffix within the checkpointed range. The signing role and archive permissions are part of the trust assumptions. Object Lock protects the retained object version, so the auditor reads that exact version even if other versions exist."
+        },
+        {
+          "title": "Make audit search recoverable and show freshness",
+          "body": "Index sealed, checkpointed events into Elasticsearch using the event identity as the document ID. Keep tenant-scoped search authorization and expose a per-stream watermark through which every event has been indexed and refreshed. Search results may lag checkpoint creation. For verification, export the signed checkpoint and the corresponding stored segment versions; the search index is a rebuildable projection. Monitor acceptance-to-seal and seal-to-index lag. Retain accepted ledger data until the archive and checkpoint have been verified, then apply retention to ledger rows and archive objects under the defined policy. Keep an independently trusted boundary checkpoint for the retained window."
+        }
+      ],
+      "board": [
+        {
+          "title": "Accept an audit event",
+          "steps": [
+            {
+              "name": "Trusted service",
+              "detail": "Reports an action with its stable event ID and actor metadata."
+            },
+            {
+              "name": "Audit API",
+              "detail": "Checks tenant and producer identity and validates the event."
+            },
+            {
+              "name": "Acceptance ledger",
+              "detail": "Commits a unique event and the next stream sequence with a receipt.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Trusted service",
+              "detail": "Receives the durable acceptance receipt and archive status."
+            }
+          ]
+        },
+        {
+          "title": "Seal and checkpoint",
+          "steps": [
+            {
+              "name": "Archive worker",
+              "detail": "Reserves sequences 101 to 120 and builds the linked segment.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Retained object archive",
+              "detail": "Stores the segment as a protected, pinned object version.",
+              "stackIds": [
+                "archive"
+              ]
+            },
+            {
+              "name": "Segment catalog",
+              "detail": "Records the digest and advances the sealed stream head.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Separate checkpoint signer",
+              "detail": "Verifies the new link and publishes the signed checkpoint.",
+              "stackIds": [
+                "signing",
+                "archive"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Search and verify a range",
+          "steps": [
+            {
+              "name": "Search indexer",
+              "detail": "Projects checkpointed events and advances visible sequence watermarks.",
+              "stackIds": [
+                "archive",
+                "search"
+              ]
+            },
+            {
+              "name": "Auditor API",
+              "detail": "Returns authorized matching events with the index watermark.",
+              "stackIds": [
+                "search"
+              ]
+            },
+            {
+              "name": "Verification export",
+              "detail": "Reads pinned segment versions and the independent signed checkpoints.",
+              "stackIds": [
+                "archive",
+                "signing"
+              ]
+            },
+            {
+              "name": "Auditor",
+              "detail": "Checks signatures, sequence coverage, and segment digests."
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "ledger",
+          "name": "PostgreSQL event ledger and segment catalog",
+          "role": "Authoritative accepted sequence, event IDs, receipts, pending segments, and sealed heads.",
+          "reason": "The receipt and sequence commit atomically. Unique event keys handle retries, and short stream locks serialize sequence allocation and head changes.",
+          "tradeoff": "A busy stream can contend on its counter. Batch accepts, partition independent streams, and monitor archive backlog.",
+          "highlight": true
+        },
+        {
+          "id": "archive",
+          "name": "Amazon S3 Versioning and Object Lock",
+          "role": "Stores sealed segment versions and independently retained checkpoints.",
+          "reason": "Object Lock in compliance mode protects each specified object version against modification or deletion during its retention period. Conditional creates and pinned version IDs make archive retries verifiable.",
+          "tradeoff": "Protected versions use storage until retention expires. Limit archive payloads and set retention intentionally. Object lock does not verify event contents.",
+          "highlight": true
+        },
+        {
+          "id": "signing",
+          "name": "AWS KMS asymmetric signing key and SHA-256",
+          "role": "Provides verifiable checkpoints for the segment digest and sequence range.",
+          "reason": "KMS can sign with the controlled private key, while an auditor can verify signatures using the trusted public key. Linked digests detect changes relative to a trusted checkpoint.",
+          "tradeoff": "Verification relies on protecting the signing role, key identity, and independent checkpoint store. Signing once per segment reduces signing calls.",
+          "highlight": true
+        },
+        {
+          "id": "search",
+          "name": "Elasticsearch indexed event projection",
+          "role": "Supports search by actor, action, target, and time.",
+          "reason": "Indexes and bulk writes support fast filtered queries over event metadata. Refresh makes accepted index writes searchable.",
+          "tradeoff": "The index can lag or need rebuilding. Return watermarks and verify archived bytes against the pinned checkpoint rather than trusting index results."
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Accept authenticated service audit events, provide durable receipts, seal and retain sequences, search events, and export verification evidence.",
+        "constraints": "Stable event identity and ordered acceptance within each stream. Retain sealed versions for the agreed period. Search may lag. Verify archive integrity against independently trusted checkpoints.",
+        "outOfScope": "Determining whether reported events are truthful, global event-time order, and formal compliance certification.",
+        "entities": "Tenant, producer stream, event ID, sequence, acceptance receipt, segment range, previous and current digests, object version, signed checkpoint, index watermark.",
+        "interfaces": [
+          {
+            "call": "POST /audit-events",
+            "purpose": "Accept an event idempotently and return a durable receipt."
+          },
+          {
+            "call": "GET /audit-events/{id}",
+            "purpose": "Read acceptance and archive status."
+          },
+          {
+            "call": "GET /audit-search?from=&to=",
+            "purpose": "Search authorized events and return index freshness."
+          },
+          {
+            "call": "GET /audit-streams/{id}/verification-export",
+            "purpose": "Return retained segment version references and signed checkpoints."
+          }
+        ],
+        "baseline": "Accept each event in a durable stream ledger. Build a contiguous segment from committed events and retain its exact S3 version. Advance the sealed head and independently publish a signed checkpoint. Project searchable fields from the sealed archive.",
+        "deepDives": [
+          {
+            "question": "What happens if the archive object exists but the worker crashed before committing its manifest?",
+            "response": "Reserve the range and previous digest durably before uploading. A retry reconstructs the same deterministic bytes and checks the existing object’s version, digest, and retention. Commit the manifest only if the segment extends the expected head. Retention prevents silently changing the protected version."
+          },
+          {
+            "question": "How can an auditor distinguish incomplete or altered history from a search index delay?",
+            "response": "Search carries an indexed sequence watermark. Verification reads the pinned archive versions directly, checks the signature of the independent checkpoint, recomputes digests, and validates the contiguous ranges and links. A known sealed endpoint makes omission within that range detectable. Search can be rebuilt separately."
+          }
+        ],
+        "verify": "Replay duplicate events, crash a worker after uploading a segment, delay indexing, and verify a retained sequence against its signed checkpoint. In an isolated test copy, alter a segment or omit a range and confirm verification fails."
+      }
     }
   },
   "systems": [
@@ -9073,53 +9259,114 @@
         "Trace a change through the order in which its dependent cells are evaluated.",
         "Explain how results stay coherent when a newer edit arrives during an older calculation."
       ]
+    },
+    {
+      "id": "tamper-evident-audit-log",
+      "title": "Design a tamper-evident audit log service",
+      "topic": "Durable acceptance, sealed event segments, and searchable audit history",
+      "tag": "Advanced",
+      "scenario": "Internal services report who accessed or changed business records. Auditors need to search those records and verify that archived event sequences were preserved. The system must handle producer retries, delayed archive writers, and an index that may lag the durable log.",
+      "guide": [
+        "Scope what an accepted event means, how long it is retained, and what an audit export can verify.",
+        "Trace an event from a trusted producer to a durable receipt and then an archived segment.",
+        "Explain how to recover after an archive write succeeds but its response is lost.",
+        "Show how an auditor searches and verifies a sealed sequence independently of the search index."
+      ]
     }
   ],
   "trend": {
-    "title": "Bound cumulative state-update work in agent interfaces",
-    "intro": "The December 22 AG-UI TypeScript client update introduces a per-run limit on work created by JSON Patch copy operations. The December 21 MCP Python SDK release also adds limits at request-decoding and logging boundaries. Agent integrations need to control the amount of work a stream can create within a run, even when individual events look small.",
+    "title": "Account for the next prompt before compacting an agent’s context",
+    "intro": "Codex 0.180.0, released December 23, fixes pre-turn context compaction to include an estimate of incoming user text. A conversation that seemed to fit before the next message can exceed the model’s context allowance when that message arrives. Check the estimated size of the next complete request before dispatching it.",
     "points": [
       {
-        "title": "Track the cost of applying updates",
-        "text": "A UI may receive many small updates within a long agent run. Track their cumulative effect on the client’s stored state and resources. Budget the projected work before applying an update. Include bounds on full snapshots and other update types in the application’s own limits. The new AG-UI client tracks its copy allowance for the lifetime of the client-started run."
+        "title": "Estimate the pending request, including the new input",
+        "text": "Reserve room for the next response and include existing history, current instructions, tool definitions, and new user content in your input estimate. If retained history uses 70,000 tokens and a new prompt adds 25,000, an illustrative soft input target of 80,000 has already been exceeded. Trigger your context policy before making that request."
       },
       {
-        "title": "Preserve the last usable state when work is rejected",
-        "text": "Apply state updates through an atomic validation and update boundary. When an update exceeds the budget, keep the last valid state and expose a recovery or refresh status. AG-UI 1.0.7 leaves the affected state unchanged when a copy-bearing patch exceeds its limit. Instrument rejection and make any new snapshot subject to its own size and authorization checks."
+        "title": "Keep the incoming task intact during compaction",
+        "text": "Summarize older completed conversation context and preserve the pending user message. Retain the decisions, constraints, and artifact references the task needs. Recalculate the estimated request size once the summary is installed. If the new message alone is too large, apply your input handling policy instead of repeatedly summarizing unchanged history."
       },
       {
-        "title": "Verify behavior with ordinary high-volume fixtures",
-        "text": "Test a normal long task and a benign fixture that exceeds a deliberately small application limit. Verify resource use remains bounded, the UI keeps its last accepted state, and recovery obtains a current snapshot or starts a new run through the supported protocol. Track rejected updates and resulting latency, and choose application limits based on expected legitimate workflows."
+        "title": "Test the turn that crosses your budget",
+        "text": "Use a fixture with history close to the soft limit, then introduce a larger next message. Verify the context planner runs before dispatch and the original task survives compaction. Also test a large first prompt, newly added instructions, and a new prompt arriving after a background summary. Log preflight estimates and observed usage to measure how much margin the estimator needs."
       }
     ],
-    "sourceTitle": "AG-UI · December 22 release",
-    "sourceUrl": "https://github.com/ag-ui-protocol/ag-ui/releases/tag/release/2026-12-22",
-    "readingTitle": "MCP Python SDK · v2.4.1 release",
-    "readingUrl": "https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.1",
-    "readingSummary": "Describes defensive bounds at request parsing, elicitation input, and formatted logging boundaries.",
+    "sourceTitle": "OpenAI Codex · 0.180.0 release",
+    "sourceUrl": "https://github.com/openai/codex/releases/tag/rust-v0.180.0",
+    "readingTitle": "Codex · Pre-turn compaction and pending user text",
+    "readingUrl": "https://github.com/openai/codex/pull/68618",
+    "readingSummary": "Explains how pending user text is estimated before compaction and describes the regression cases covered by the implementation.",
     "sources": [
       {
-        "title": "AG-UI December 22 release, client 1.0.7",
-        "url": "https://github.com/ag-ui-protocol/ag-ui/releases/tag/release/2026-12-22",
-        "note": "Introduces cumulative per-run copy budgeting and defines what happens to a rejected update."
+        "title": "Codex 0.180.0 (December 23)",
+        "url": "https://github.com/openai/codex/releases/tag/rust-v0.180.0",
+        "note": "Ships the pre-turn compaction correction among its runtime fixes."
       },
       {
-        "title": "MCP Python SDK v2.4.1 (December 21)",
-        "url": "https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.1",
-        "note": "Adds input-decoding and diagnostic-output limits in the 2.x SDK."
+        "title": "Codex pre-turn compaction implementation and tests",
+        "url": "https://github.com/openai/codex/pull/68618",
+        "note": "Estimates incoming user text, rechecks after background compaction, and distinguishes large prompts from compactable history."
       },
       {
-        "title": "RFC 6902 · JSON Patch",
-        "url": "https://www.rfc-editor.org/rfc/rfc6902.html",
-        "note": "Defines the patch operation semantics underlying the AG-UI state-update mechanism."
+        "title": "Pydantic AI v2.84.0 (December 22)",
+        "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.84.0",
+        "note": "Reviewed changes to capabilities and repository context handling."
+      },
+      {
+        "title": "Claude Agent SDK Python v0.2.204 (December 23)",
+        "url": "https://github.com/anthropics/claude-agent-sdk-python/releases/tag/v0.2.204",
+        "note": "Reviewed the release entry during the SDK check."
       }
     ],
-    "reviewSummary": "Reviewed the December 22 AG-UI release, the December 21 MCP SDK changes, and JSON Patch semantics. This adds a cumulative client resource-budget check to earlier agent stream guidance. The documented AG-UI allowance covers copy operations in its specified client version. Full state size, other work, and the recovery UI depend on the application.",
-    "reviewed": "2026-12-23",
-    "updated": "2026-12-23"
+    "reviewSummary": "Reviewed the December 23 Codex release and compaction implementation, plus recent Pydantic AI and Claude Agent SDK releases. The Codex change provides a practical pre-dispatch regression test for context planning. The documented fix estimates pending user text in this runtime. Other request components and accurate provider token accounting depend on the integration.",
+    "reviewed": "2026-12-24",
+    "updated": "2026-12-24"
   },
-  "featuredSystemId": "spreadsheet-recalculation",
+  "featuredSystemId": "tamper-evident-audit-log",
   "trendHistory": [
+    {
+      "title": "Bound cumulative state-update work in agent interfaces",
+      "intro": "The December 22 AG-UI TypeScript client update introduces a per-run limit on work created by JSON Patch copy operations. The December 21 MCP Python SDK release also adds limits at request-decoding and logging boundaries. Agent integrations need to control the amount of work a stream can create within a run, even when individual events look small.",
+      "points": [
+        {
+          "title": "Track the cost of applying updates",
+          "text": "A UI may receive many small updates within a long agent run. Track their cumulative effect on the client’s stored state and resources. Budget the projected work before applying an update. Include bounds on full snapshots and other update types in the application’s own limits. The new AG-UI client tracks its copy allowance for the lifetime of the client-started run."
+        },
+        {
+          "title": "Preserve the last usable state when work is rejected",
+          "text": "Apply state updates through an atomic validation and update boundary. When an update exceeds the budget, keep the last valid state and expose a recovery or refresh status. AG-UI 1.0.7 leaves the affected state unchanged when a copy-bearing patch exceeds its limit. Instrument rejection and make any new snapshot subject to its own size and authorization checks."
+        },
+        {
+          "title": "Verify behavior with ordinary high-volume fixtures",
+          "text": "Test a normal long task and a benign fixture that exceeds a deliberately small application limit. Verify resource use remains bounded, the UI keeps its last accepted state, and recovery obtains a current snapshot or starts a new run through the supported protocol. Track rejected updates and resulting latency, and choose application limits based on expected legitimate workflows."
+        }
+      ],
+      "sourceTitle": "AG-UI · December 22 release",
+      "sourceUrl": "https://github.com/ag-ui-protocol/ag-ui/releases/tag/release/2026-12-22",
+      "readingTitle": "MCP Python SDK · v2.4.1 release",
+      "readingUrl": "https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.1",
+      "readingSummary": "Describes defensive bounds at request parsing, elicitation input, and formatted logging boundaries.",
+      "sources": [
+        {
+          "title": "AG-UI December 22 release, client 1.0.7",
+          "url": "https://github.com/ag-ui-protocol/ag-ui/releases/tag/release/2026-12-22",
+          "note": "Introduces cumulative per-run copy budgeting and defines what happens to a rejected update."
+        },
+        {
+          "title": "MCP Python SDK v2.4.1 (December 21)",
+          "url": "https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.1",
+          "note": "Adds input-decoding and diagnostic-output limits in the 2.x SDK."
+        },
+        {
+          "title": "RFC 6902 · JSON Patch",
+          "url": "https://www.rfc-editor.org/rfc/rfc6902.html",
+          "note": "Defines the patch operation semantics underlying the AG-UI state-update mechanism."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 22 AG-UI release, the December 21 MCP SDK changes, and JSON Patch semantics. This adds a cumulative client resource-budget check to earlier agent stream guidance. The documented AG-UI allowance covers copy operations in its specified client version. Full state size, other work, and the recovery UI depend on the application.",
+      "reviewed": "2026-12-23",
+      "updated": "2026-12-23"
+    },
     {
       "title": "Recheck GUI elements before a computer-use agent acts",
       "intro": "The December 21 Hermes Agent canary fixes a case where an element moved between observation and a foreground click. The position captured earlier could refer to a different control by the time the click was sent. Treat the observed UI as a snapshot that can become outdated.",
