@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-22T08:04:09+08:00",
+  "lastUpdated": "2026-12-23T07:59:49+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -8149,6 +8149,163 @@
         ],
         "verify": "Send requests from many tenants, revoke one operation while a gateway uses an older route, force an xDS resource rejection, and inject upstream latency. Verify no protected request reaches an unauthorized operation, that healthy services remain responsive, and that retries remain bounded."
       }
+    },
+    "spreadsheet-recalculation": {
+      "intro": "Version the editable worksheet and treat calculated values as a derived snapshot. Evaluate dependent cells in dependency order and publish only complete, revision-tagged results.",
+      "sections": [
+        {
+          "title": "Scope formulas and the visible state",
+          "body": "Users edit cell values or formulas and view the latest calculated results. Support a bounded worksheet with numbers, arithmetic, and functions over explicitly referenced cells or ranges. A missing referenced cell has the documented empty-cell behavior. Exclude volatile functions, external data sources, arbitrary scripts, and offline merge. The UI shows the latest editable revision and the revision whose calculations are complete. While they differ, label the previous computed values as recalculating."
+        },
+        {
+          "title": "Store the inputs and dependencies by revision",
+          "body": "Use PostgreSQL for the authoritative worksheet, immutable edit history, and periodic input snapshots. An edit supplies the expected worksheet revision. Validate its formula syntax and bounds, then commit the revised raw cells, a new worksheet revision, and a calculation outbox entry together. Identical replays with the same request ID return the original receipt. A calculation worker loads one immutable input revision, reconstructing it from a snapshot and edit history if required. Build edges from a referenced cell to every formula that reads it, including cells that are currently empty. When a formula changes, replace its old incoming dependencies with the new references."
+        },
+        {
+          "title": "Recalculate only affected formulas",
+          "body": "Begin with a full topological calculation as a correctness baseline. For incremental work, start with all cells changed since the last complete result. Follow outgoing dependency edges transitively to collect affected formulas. Reuse values from the previous result only for unaffected cells. For example, A1 = 2, B1 = A1 × 3, C1 = B1 + 1, and D1 = 7 produce B1 = 6 and C1 = 7. Changing A1 to 4 marks B1 and C1. Evaluate B1 first to get 12, then C1 to get 13. D1 stays 7. A formula is ready when all affected prerequisites have completed and all other inputs have been loaded from the pinned revision or valid reusable results. Kahn’s algorithm can select ready formulas, with independent branches eligible for parallel calculation."
+        },
+        {
+          "title": "Handle circular references and overlapping edits",
+          "body": "If the ready queue empties before every affected formula is evaluated, some cells participate in or depend on a cycle. Use strongly connected components to identify cycle participants, then propagate calculation errors to formulas blocked by them. Store errors as computed results for that revision. Stage the complete result with its input revision, including unchanged values carried forward. Publish its pointer in a short transaction only if it is newer than the currently published result. For a result at revision 12 arriving after revision 13 was published, the conditional pointer update has no effect. A complete older result can still be displayed with its revision while newer edits wait for calculation. This avoids starving the viewer during continuous editing."
+        },
+        {
+          "title": "Recover jobs and verify incremental correctness",
+          "body": "Send outbox entries to an SQS standard queue. Workers may process duplicate jobs or finish out of order. Let each attempt stage its outputs independently. Once every value or error is available, commit a complete immutable result under a unique worksheet, revision, and calculation-engine key, reusing the existing complete result on duplicate work. Advance the published pointer only under the monotonic publication rule. Coalesce edit bursts by loading the newest desired revision, while retaining the edit history needed to find all changed cells from the selected baseline. Benchmark the size of the affected subgraph and calculation time. Verify every incremental result against a full recomputation, including changed formula references, a new circular dependency, a failed worker, and a slow older result arriving last."
+        }
+      ],
+      "board": [
+        {
+          "title": "Edit a worksheet and identify affected cells",
+          "steps": [
+            {
+              "name": "Worksheet client",
+              "detail": "Changes A1 to 4 using the expected worksheet revision."
+            },
+            {
+              "name": "Worksheet API",
+              "detail": "Validates formula inputs and commits a new revision and job.",
+              "stackIds": [
+                "sheet-store"
+              ]
+            },
+            {
+              "name": "Outbox relay and calculation queue",
+              "detail": "Schedule the new revision for computation.",
+              "stackIds": [
+                "calc-queue"
+              ]
+            },
+            {
+              "name": "Dependency graph worker",
+              "detail": "Finds formulas downstream of the edit, B1 and C1."
+            }
+          ]
+        },
+        {
+          "title": "Calculate and publish a complete result",
+          "steps": [
+            {
+              "name": "Calculation worker",
+              "detail": "Loads the pinned input revision and reusable unaffected results.",
+              "stackIds": [
+                "sheet-store"
+              ]
+            },
+            {
+              "name": "Ready formula queue",
+              "detail": "Evaluates B1 = 12 before C1 = 13, and carries D1 = 7 forward."
+            },
+            {
+              "name": "Result store",
+              "detail": "Commits a complete calculated snapshot and advances the pointer monotonically.",
+              "stackIds": [
+                "sheet-store"
+              ]
+            },
+            {
+              "name": "Worksheet client",
+              "detail": "Loads the new calculated revision and removes the pending indicator when current."
+            }
+          ]
+        },
+        {
+          "title": "Recover a failed or late calculation",
+          "steps": [
+            {
+              "name": "Calculation queue",
+              "detail": "Redelivers a job whose worker stopped before acknowledging it.",
+              "stackIds": [
+                "calc-queue"
+              ]
+            },
+            {
+              "name": "Calculation worker",
+              "detail": "Rebuilds results from the same immutable inputs and graph.",
+              "stackIds": [
+                "sheet-store"
+              ]
+            },
+            {
+              "name": "Result store",
+              "detail": "Publishes a complete newer result or ignores an older one.",
+              "stackIds": [
+                "sheet-store"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "sheet-store",
+          "name": "PostgreSQL worksheet revisions and result snapshots",
+          "role": "Authoritative raw values, formulas, edit history, and calculation jobs. Separately stores derived results by revision.",
+          "reason": "Transactions persist input edits and outbox work together. A conditional pointer update prevents late results from replacing newer complete snapshots.",
+          "tradeoff": "Version history and result snapshots consume storage. Use periodic input checkpoints, retain referenced revisions while jobs run, and compact older generations under a retention policy.",
+          "highlight": true
+        },
+        {
+          "id": "calc-queue",
+          "name": "Amazon SQS standard queue",
+          "role": "Decouples worksheet edits from asynchronous calculation workers.",
+          "reason": "At-least-once delivery supports rerunning interrupted work using the same immutable revision.",
+          "tradeoff": "Delivery can duplicate work or arrive out of order. Use revision-keyed results and bounded coalescing to reduce wasted calculation.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Edit worksheet inputs, recalculate formulas, return revision-tagged results, and report formula and circular-reference errors.",
+        "constraints": "Calculations use one immutable input revision. Dependent formulas must see the matching prerequisite values. Late worker results must not replace newer completed calculations.",
+        "outOfScope": "Volatile and external-data formulas, full spreadsheet compatibility, offline editing and arbitrary scripts.",
+        "entities": "Worksheet, cell address, raw value or formula, input revision, dependency edge, calculation job, result version and error.",
+        "interfaces": [
+          {
+            "call": "PATCH /worksheets/{id}/cells",
+            "purpose": "Edit cells at an expected input revision and return the committed next revision."
+          },
+          {
+            "call": "GET /worksheets/{id}",
+            "purpose": "Return current inputs, complete calculated revision, and calculation status."
+          },
+          {
+            "call": "GET /worksheets/{id}/results?revision=",
+            "purpose": "Retrieve the calculated values for an available immutable revision."
+          }
+        ],
+        "baseline": "Persist revisions of raw cells and schedule calculation. Build edges from referenced cells to dependents. Compute formulas in dependency order and publish a complete result tagged with its input revision.",
+        "deepDives": [
+          {
+            "question": "How can one cell edit avoid recalculating the entire sheet, including when formulas change?",
+            "response": "Rebuild the updated dependency edges and follow dependents from every edited cell since the last completed result. Evaluate that affected subgraph in prerequisite order, carrying unaffected values forward. Detect cycles and propagate their errors. In the worst case the dirty subgraph spans the entire worksheet."
+          },
+          {
+            "question": "How does the client avoid seeing values from incompatible worksheet revisions?",
+            "response": "Every worker uses immutable inputs and stages a complete result. Advance the published revision only when the new result is newer than the existing one. Return results with their input revision, showing a recalculating indicator for newer edits while they wait. Duplicate or delayed jobs cannot roll the pointer backward."
+          }
+        ],
+        "verify": "Compare incremental values and errors against a full evaluation for randomized edit sequences. Include formula-reference changes and a cycle. Commit revision 13 before a slow revision 12 finishes, restart a worker, and verify the latest calculated revision never regresses."
+      }
     }
   },
   "systems": [
@@ -8903,58 +9060,114 @@
         "Show how a new route configuration reaches many gateway replicas while traffic continues.",
         "Explain how the gateway handles a failing upstream and a lost authentication or authorization dependency."
       ]
+    },
+    {
+      "id": "spreadsheet-recalculation",
+      "title": "Design a spreadsheet recalculation service",
+      "topic": "Dependency tracking, incremental recomputation, and versioned results",
+      "tag": "Advanced",
+      "scenario": "Users edit numeric values and formulas in a shared online worksheet. A change to one cell may affect hundreds of other cells. The system should recalculate the affected values, display errors for circular references, and keep results consistent when edits and calculation workers overlap.",
+      "guide": [
+        "Scope the formula language and distinguish stored cell inputs from computed values.",
+        "Draw how an edit changes a dependency graph and identifies affected formulas.",
+        "Trace a change through the order in which its dependent cells are evaluated.",
+        "Explain how results stay coherent when a newer edit arrives during an older calculation."
+      ]
     }
   ],
   "trend": {
-    "title": "Recheck GUI elements before a computer-use agent acts",
-    "intro": "The December 21 Hermes Agent canary fixes a case where an element moved between observation and a foreground click. The position captured earlier could refer to a different control by the time the click was sent. Treat the observed UI as a snapshot that can become outdated.",
+    "title": "Bound cumulative state-update work in agent interfaces",
+    "intro": "The December 22 AG-UI TypeScript client update introduces a per-run limit on work created by JSON Patch copy operations. The December 21 MCP Python SDK release also adds limits at request-decoding and logging boundaries. Agent integrations need to control the amount of work a stream can create within a run, even when individual events look small.",
     "points": [
       {
-        "title": "Bind an input action to the observed target",
-        "text": "Keep the window and element identity from the observation together with its context. Before sending element-directed input, obtain a fresh view and check the expected control’s role, label, and position. If it no longer matches, refresh the observation and let the agent reassess. For a consequential action, preserve the user’s approved intent when reassessing the target."
+        "title": "Track the cost of applying updates",
+        "text": "A UI may receive many small updates within a long agent run. Track their cumulative effect on the client’s stored state and resources. Budget the projected work before applying an update. Include bounds on full snapshots and other update types in the application’s own limits. The new AG-UI client tracks its copy allowance for the lifetime of the client-started run."
       },
       {
-        "title": "Keep the checks when batching input",
-        "text": "A batch can reduce round trips, but the screen may change after each step. Keep action-level target and permission checks in the executor. Stop if a step cannot be confirmed and return enough progress information to identify the last action sent. Observe the resulting state before proceeding, especially for changes that could persist."
+        "title": "Preserve the last usable state when work is rejected",
+        "text": "Apply state updates through an atomic validation and update boundary. When an update exceeds the budget, keep the last valid state and expose a recovery or refresh status. AG-UI 1.0.7 leaves the affected state unchanged when a copy-bearing patch exceeds its limit. Instrument rejection and make any new snapshot subject to its own size and authorization checks."
       },
       {
-        "title": "Test with a rearranging interface",
-        "text": "Use a disposable demo app with two navigation buttons. Move the controls after the initial observation, then attempt the original action. Confirm the stale reference is rejected and the current control is chosen only after a fresh observation. Also test a batch that changes layout midway. A freshness check reduces the race window, and a resulting-state check can help detect remaining mismatches."
+        "title": "Verify behavior with ordinary high-volume fixtures",
+        "text": "Test a normal long task and a benign fixture that exceeds a deliberately small application limit. Verify resource use remains bounded, the UI keeps its last accepted state, and recovery obtains a current snapshot or starts a new run through the supported protocol. Track rejected updates and resulting latency, and choose application limits based on expected legitimate workflows."
       }
     ],
-    "sourceTitle": "Hermes Agent · December 21 canary",
-    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261221T065238Z-v1.0.8",
-    "readingTitle": "Hermes Agent · Foreground element freshness fix",
-    "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/b833b1e7b6fd1b0d319234cd55c73d4406da093c",
-    "readingSummary": "Explains the stale-target failure, the fresh element comparison, and which input paths the change covers.",
+    "sourceTitle": "AG-UI · December 22 release",
+    "sourceUrl": "https://github.com/ag-ui-protocol/ag-ui/releases/tag/release/2026-12-22",
+    "readingTitle": "MCP Python SDK · v2.4.1 release",
+    "readingUrl": "https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.1",
+    "readingSummary": "Describes defensive bounds at request parsing, elicitation input, and formatted logging boundaries.",
     "sources": [
       {
-        "title": "Hermes Agent December 21 canary",
-        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261221T065238Z-v1.0.8",
-        "note": "Includes the element freshness fix and support for ordered input batches."
+        "title": "AG-UI December 22 release, client 1.0.7",
+        "url": "https://github.com/ag-ui-protocol/ag-ui/releases/tag/release/2026-12-22",
+        "note": "Introduces cumulative per-run copy budgeting and defines what happens to a rejected update."
       },
       {
-        "title": "Hermes foreground element freshness implementation",
-        "url": "https://github.com/NousResearch/hermes-agent/commit/b833b1e7b6fd1b0d319234cd55c73d4406da093c",
-        "note": "Checks the observed control against the current window before supported foreground element input."
+        "title": "MCP Python SDK v2.4.1 (December 21)",
+        "url": "https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.1",
+        "note": "Adds input-decoding and diagnostic-output limits in the 2.x SDK."
       },
       {
-        "title": "Hermes ordered input batch implementation",
-        "url": "https://github.com/NousResearch/hermes-agent/commit/af74fa166cd85748ebab79910d1a3643500edd64",
-        "note": "Preserves the single-action dispatch checks for each step and stops the sequence on a failed step."
-      },
-      {
-        "title": "AG-UI December 20 release",
-        "url": "https://github.com/ag-ui-protocol/ag-ui/releases/tag/release/2026-12-20",
-        "note": "Reviewed its independent stream and cancellation-handling fixes."
+        "title": "RFC 6902 · JSON Patch",
+        "url": "https://www.rfc-editor.org/rfc/rfc6902.html",
+        "note": "Defines the patch operation semantics underlying the AG-UI state-update mechanism."
       }
     ],
-    "reviewSummary": "Reviewed the December 21 Hermes canary and its two computer-use changes, alongside the December 20 AG-UI release. The new practice is to test stale observations at the actual input boundary. The Hermes refresh check is specific to supported foreground element-addressed actions. The evidence does not establish protection for coordinate-only inputs or eliminate all changes between a fresh read and dispatch.",
-    "reviewed": "2026-12-22",
-    "updated": "2026-12-22"
+    "reviewSummary": "Reviewed the December 22 AG-UI release, the December 21 MCP SDK changes, and JSON Patch semantics. This adds a cumulative client resource-budget check to earlier agent stream guidance. The documented AG-UI allowance covers copy operations in its specified client version. Full state size, other work, and the recovery UI depend on the application.",
+    "reviewed": "2026-12-23",
+    "updated": "2026-12-23"
   },
-  "featuredSystemId": "multi-tenant-api-gateway",
+  "featuredSystemId": "spreadsheet-recalculation",
   "trendHistory": [
+    {
+      "title": "Recheck GUI elements before a computer-use agent acts",
+      "intro": "The December 21 Hermes Agent canary fixes a case where an element moved between observation and a foreground click. The position captured earlier could refer to a different control by the time the click was sent. Treat the observed UI as a snapshot that can become outdated.",
+      "points": [
+        {
+          "title": "Bind an input action to the observed target",
+          "text": "Keep the window and element identity from the observation together with its context. Before sending element-directed input, obtain a fresh view and check the expected control’s role, label, and position. If it no longer matches, refresh the observation and let the agent reassess. For a consequential action, preserve the user’s approved intent when reassessing the target."
+        },
+        {
+          "title": "Keep the checks when batching input",
+          "text": "A batch can reduce round trips, but the screen may change after each step. Keep action-level target and permission checks in the executor. Stop if a step cannot be confirmed and return enough progress information to identify the last action sent. Observe the resulting state before proceeding, especially for changes that could persist."
+        },
+        {
+          "title": "Test with a rearranging interface",
+          "text": "Use a disposable demo app with two navigation buttons. Move the controls after the initial observation, then attempt the original action. Confirm the stale reference is rejected and the current control is chosen only after a fresh observation. Also test a batch that changes layout midway. A freshness check reduces the race window, and a resulting-state check can help detect remaining mismatches."
+        }
+      ],
+      "sourceTitle": "Hermes Agent · December 21 canary",
+      "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261221T065238Z-v1.0.8",
+      "readingTitle": "Hermes Agent · Foreground element freshness fix",
+      "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/b833b1e7b6fd1b0d319234cd55c73d4406da093c",
+      "readingSummary": "Explains the stale-target failure, the fresh element comparison, and which input paths the change covers.",
+      "sources": [
+        {
+          "title": "Hermes Agent December 21 canary",
+          "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261221T065238Z-v1.0.8",
+          "note": "Includes the element freshness fix and support for ordered input batches."
+        },
+        {
+          "title": "Hermes foreground element freshness implementation",
+          "url": "https://github.com/NousResearch/hermes-agent/commit/b833b1e7b6fd1b0d319234cd55c73d4406da093c",
+          "note": "Checks the observed control against the current window before supported foreground element input."
+        },
+        {
+          "title": "Hermes ordered input batch implementation",
+          "url": "https://github.com/NousResearch/hermes-agent/commit/af74fa166cd85748ebab79910d1a3643500edd64",
+          "note": "Preserves the single-action dispatch checks for each step and stops the sequence on a failed step."
+        },
+        {
+          "title": "AG-UI December 20 release",
+          "url": "https://github.com/ag-ui-protocol/ag-ui/releases/tag/release/2026-12-20",
+          "note": "Reviewed its independent stream and cancellation-handling fixes."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 21 Hermes canary and its two computer-use changes, alongside the December 20 AG-UI release. The new practice is to test stale observations at the actual input boundary. The Hermes refresh check is specific to supported foreground element-addressed actions. The evidence does not establish protection for coordinate-only inputs or eliminate all changes between a fresh read and dispatch.",
+      "reviewed": "2026-12-22",
+      "updated": "2026-12-22"
+    },
     {
       "title": "Measure whether reviewers understand consequential agent decisions",
       "intro": "OpenAI’s December 18 internal research report examined how well researchers understood decisions agents made during their own Codex sessions. It collected 540 comprehension questions from 94 researchers. For decisions judged most important, participants answered 51% of the questions they attempted correctly. A useful engineering follow-up is to test what a reviewer understood alongside whether the workflow succeeded.",
