@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-24T07:59:11+08:00",
+  "lastUpdated": "2026-12-25T08:01:56+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -8492,6 +8492,163 @@
         ],
         "verify": "Replay duplicate events, crash a worker after uploading a segment, delay indexing, and verify a retained sequence against its signed checkpoint. In an isolated test copy, alter a segment or omit a range and confirm verification fails."
       }
+    },
+    "shared-expense-ledger": {
+      "intro": "Record each expense and confirmed settlement as a balanced set of immutable postings. Maintain group balances as a projection that can be rebuilt from those postings.",
+      "sections": [
+        {
+          "title": "Scope group expenses and settlement records",
+          "body": "Members in a small group record an expense paid by one member, split it evenly or specify exact shares, and view their current net balances. A member can propose a settlement for a transfer made outside the app, and its recipient can confirm it. Positive net balance means the member is owed money, and negative means the member owes money. Use one currency with two decimal places per group and store all amounts as integer cents. Payment movement, exchange rates, and minimizing the number of suggested transfers are outside the case."
+        },
+        {
+          "title": "Allocate and post an expense",
+          "body": "For an equal split, divide the amount in cents by the number of participants. Give one extra cent to the first remainder participants according to a stable member order. Store the resulting shares with the expense. For a $10.00 expense split among Alice, Ben, and Chen, the shares are 334, 333, and 333 cents if Alice is first. Alice paid the whole amount, so credit her 1,000 cents and subtract each participant’s share. The net changes are Alice +666, Ben −333, and Chen −333. Validate that explicit shares sum exactly to the amount. Every transaction’s postings sum to zero."
+        },
+        {
+          "title": "Commit history and the balance view together",
+          "body": "Keep group membership, numbered ledger entries, posting rows, receipts, and materialized member balances in PostgreSQL. Lock a group row in each short write transaction. Validate membership, check the stable request ID and its input, and assign the next ledger revision. Append the immutable postings and apply the same deltas to the balance projection before committing. Identical retries return the saved receipt. A reused request ID with different input is rejected. For a correction, require the expected expense revision, append a reversal of the original postings and the corrected postings together, and link both entries to the expense history. Corrections preserve the audit trail and keep aggregate balances consistent."
+        },
+        {
+          "title": "Confirm a settlement once and keep suggestions derived",
+          "body": "A settlement record identifies the sender, recipient, amount, group, and status. When Ben pays Alice 333 cents outside the app and Alice confirms the pending record, post +333 for Ben and −333 for Alice once. The balances become Alice +333, Ben 0, Chen −333. Under the group lock, check that the record is still pending and the authenticated confirmer is the recorded recipient. Commit the new status and the postings together. Concurrent or repeated confirmations return the existing outcome. An actual confirmed transfer may change a member from debtor to creditor after a concurrent expense correction. Settlement suggestions are advisory and can be regenerated from the latest balances."
+        },
+        {
+          "title": "Reconcile and test",
+          "body": "Return current balances and their ledger revision together. Treat the immutable postings as the source for recomputing balances. Compare each member’s projected total with the sum of that member’s postings through the same revision, and verify the group net sum is zero. For a small group, rebuild the derived balances under the same group lock if they drift. Partition independent groups when throughput requires it. Test a remainder split, a correction racing settlement confirmation, a lost response after commit, and a duplicate confirmation. The final balances should match a replay of the accepted ledger order."
+        }
+      ],
+      "board": [
+        {
+          "title": "Record a shared expense",
+          "steps": [
+            {
+              "name": "Group member",
+              "detail": "Submits an expense for 1,000 cents, the payer, participants, and a stable request ID."
+            },
+            {
+              "name": "Expense API",
+              "detail": "Allocates shares of 334, 333, and 333 cents."
+            },
+            {
+              "name": "PostgreSQL group ledger",
+              "detail": "Commits a balanced posting set and the request receipt.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Balance projection",
+              "detail": "Applies +666, −333, and −333 in the same transaction.",
+              "stackIds": [
+                "ledger"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Confirm an external settlement",
+          "steps": [
+            {
+              "name": "Paying member",
+              "detail": "Records a pending 333-cent transfer made outside the app."
+            },
+            {
+              "name": "Recipient",
+              "detail": "Confirms the exact pending settlement."
+            },
+            {
+              "name": "Settlement transaction",
+              "detail": "Records confirmation and balanced postings once under the group lock.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Group balances API",
+              "detail": "Returns the new balances with their ledger revision.",
+              "stackIds": [
+                "ledger"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Correct and verify the balance history",
+          "steps": [
+            {
+              "name": "Expense API",
+              "detail": "Appends a reversal and replacement at the expected revision.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Reconciliation job",
+              "detail": "Sums immutable postings through a fixed ledger revision.",
+              "stackIds": [
+                "ledger"
+              ]
+            },
+            {
+              "name": "Balance projection",
+              "detail": "Compares the replay with the stored balances and rebuilds on drift.",
+              "stackIds": [
+                "ledger"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "ledger",
+          "name": "PostgreSQL ledger and transactional balance projection",
+          "role": "Stores immutable postings and corrections, request receipts, settlement states, and derived member balances.",
+          "reason": "Integer amounts give exact cents. A transaction serializes a group update and makes the ledger, receipt, and balance changes visible together. Unique keys prevent duplicate logical postings.",
+          "tradeoff": "Writes serialize within a group. This is straightforward for small groups. Short transactions and partitioning across independent groups preserve throughput.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Record and correct group expenses, calculate member balances, and record a recipient-confirmed external settlement.",
+        "constraints": "One currency per group, exact cent allocation, balanced postings, and durable receipts for retries.",
+        "outOfScope": "Moving money, currency conversion, and globally minimizing settlement transfers.",
+        "entities": "Group, member, expense revision, share, balanced posting, settlement record, request receipt, projected balance.",
+        "interfaces": [
+          {
+            "call": "POST /groups/{id}/expenses",
+            "purpose": "Record one expense and its stored shares."
+          },
+          {
+            "call": "PATCH /expenses/{id}",
+            "purpose": "Correct an expense at its expected revision by posting a reversal and replacement."
+          },
+          {
+            "call": "POST /groups/{id}/settlements",
+            "purpose": "Propose a record for an external transfer."
+          },
+          {
+            "call": "POST /settlements/{id}/confirm",
+            "purpose": "Accept the recipient’s confirmation once and post the transfer."
+          },
+          {
+            "call": "GET /groups/{id}/balances",
+            "purpose": "Return group balances and the ledger revision they reflect."
+          }
+        ],
+        "baseline": "Split an amount deterministically in cents. Post the payer credit and participant shares in a single transaction, then update the balance projection. Confirm a recorded settlement using the same group lock and append its balancing entries.",
+        "deepDives": [
+          {
+            "question": "How do you avoid rounding drift and preserve edits?",
+            "response": "Allocate the remainder cents once using a stable participant order, store exact shares, and require their sum to equal the expense amount. An edit reverses the old posting set and appends a replacement. Replaying both reproduces the corrected balances and preserves who did what."
+          },
+          {
+            "question": "What if a settlement confirmation races an expense correction or gets retried?",
+            "response": "Both mutations acquire the group lock and commit their postings at one ledger revision each. The confirmation checks the same pending record and transitions it once. A corrections race can change the net obligations. The recorded settlement still reflects the confirmed external transfer."
+          }
+        ],
+        "verify": "Test equal and explicit splits, replay a post-commit request, race correction and settlement confirmation, and compare every balance with the posting sum at the same revision. Assert the group net sum stays zero."
+      }
     }
   },
   "systems": [
@@ -9272,58 +9429,114 @@
         "Explain how to recover after an archive write succeeds but its response is lost.",
         "Show how an auditor searches and verifies a sealed sequence independently of the search index."
       ]
+    },
+    {
+      "id": "shared-expense-ledger",
+      "title": "Design a shared expense ledger",
+      "topic": "Exact splits, immutable corrections, and settlement records",
+      "tag": "Advanced",
+      "scenario": "Friends in a group record shared expenses, see who owes money, and confirm payments made outside the app. Edits, retries, and concurrent settlement confirmations must preserve balances and leave an explainable history.",
+      "guide": [
+        "Define what a balance means and how a split handles the last cent.",
+        "Trace one expense into participant postings and the balance view.",
+        "Show how the service corrects an expense and handles a repeated settlement confirmation.",
+        "Explain how to prove the balance view agrees with the expense history."
+      ]
     }
   ],
   "trend": {
-    "title": "Account for the next prompt before compacting an agent’s context",
-    "intro": "Codex 0.180.0, released December 23, fixes pre-turn context compaction to include an estimate of incoming user text. A conversation that seemed to fit before the next message can exceed the model’s context allowance when that message arrives. Check the estimated size of the next complete request before dispatching it.",
+    "title": "Make live agent corrections durable and visible",
+    "intro": "The December 24 OpenAI Agents SDK release adds opt-in live input for a running agent. A follow-up can wait for the current request to finish. A correction can interrupt a model request the runtime can safely repeat, or wait for a later step. Applications need to show when the new input has actually reached the run.",
     "points": [
       {
-        "title": "Estimate the pending request, including the new input",
-        "text": "Reserve room for the next response and include existing history, current instructions, tool definitions, and new user content in your input estimate. If retained history uses 70,000 tokens and a new prompt adds 25,000, an illustrative soft input target of 80,000 has already been exceeded. Trigger your context policy before making that request."
+        "title": "Distinguish a queued correction from an applied one",
+        "text": "Give each user message a stable identifier and show when it is accepted, delivered, or left pending. If the runtime queues a correction behind unsafe-to-repeat work, display that waiting state. When a tool call has already started, make its outcome visible and reconcile it before assuming a correction changed the result."
       },
       {
-        "title": "Keep the incoming task intact during compaction",
-        "text": "Summarize older completed conversation context and preserve the pending user message. Retain the decisions, constraints, and artifact references the task needs. Recalculate the estimated request size once the summary is installed. If the new message alone is too large, apply your input handling policy instead of repeatedly summarizing unchanged history."
+        "title": "Persist live input with the run",
+        "text": "Save incoming messages before enqueueing them and track which ones were durably consumed. If a worker stops between applying a message and checkpointing, reconcile its run state before resending. In this SDK the live input queue is process-local. RunState alone does not include messages that are still waiting in it. Inspect pending input after the run stops, and carry forward messages that the agent has yet to receive."
       },
       {
-        "title": "Test the turn that crosses your budget",
-        "text": "Use a fixture with history close to the soft limit, then introduce a larger next message. Verify the context planner runs before dispatch and the original task survives compaction. Also test a large first prompt, newly added instructions, and a new prompt arriving after a background summary. Log preflight estimates and observed usage to measure how much margin the estimator needs."
+        "title": "Test timing and recovery with harmless work",
+        "text": "Send a correction before a provider request, during a repeatable model request, and while a mock tool is already running. Verify whether it is applied immediately or remains queued. Simulate a restart before delivery and a run ending with pending input. Check that pending input survives recovery, confirmed input is not resent, and the UI shows when delivery remains uncertain."
       }
     ],
-    "sourceTitle": "OpenAI Codex · 0.180.0 release",
-    "sourceUrl": "https://github.com/openai/codex/releases/tag/rust-v0.180.0",
-    "readingTitle": "Codex · Pre-turn compaction and pending user text",
-    "readingUrl": "https://github.com/openai/codex/pull/68618",
-    "readingSummary": "Explains how pending user text is estimated before compaction and describes the regression cases covered by the implementation.",
+    "sourceTitle": "OpenAI Agents SDK for Python · v0.30.0",
+    "sourceUrl": "https://github.com/openai/openai-agents-python/releases/tag/v0.30.0",
+    "readingTitle": "OpenAI Agents SDK · Keeping input when a run stops",
+    "readingUrl": "https://openai.github.io/openai-agents-python/running_agents/#keep-messages-when-a-run-stops",
+    "readingSummary": "Documents steering behavior, its effect on in-flight work, and how applications should handle pending messages across worker stops.",
     "sources": [
       {
-        "title": "Codex 0.180.0 (December 23)",
-        "url": "https://github.com/openai/codex/releases/tag/rust-v0.180.0",
-        "note": "Ships the pre-turn compaction correction among its runtime fixes."
+        "title": "OpenAI Agents SDK for Python 0.30.0 (December 24)",
+        "url": "https://github.com/openai/openai-agents-python/releases/tag/v0.30.0",
+        "note": "Adds optional live follow-up and steering support for active runs."
       },
       {
-        "title": "Codex pre-turn compaction implementation and tests",
-        "url": "https://github.com/openai/codex/pull/68618",
-        "note": "Estimates incoming user text, rechecks after background compaction, and distinguishes large prompts from compactable history."
+        "title": "OpenAI Agents SDK running agents guide",
+        "url": "https://openai.github.io/openai-agents-python/running_agents/#keep-messages-when-a-run-stops",
+        "note": "Describes queue persistence, checkpoint boundaries, and recovery of pending user input."
       },
       {
-        "title": "Pydantic AI v2.84.0 (December 22)",
-        "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.84.0",
-        "note": "Reviewed changes to capabilities and repository context handling."
-      },
-      {
-        "title": "Claude Agent SDK Python v0.2.204 (December 23)",
-        "url": "https://github.com/anthropics/claude-agent-sdk-python/releases/tag/v0.2.204",
-        "note": "Reviewed the release entry during the SDK check."
+        "title": "Hermes Agent 1.1.0 release",
+        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0",
+        "note": "Reviewed its beta plugin SDK and offline plugin test support as a separate integration change."
       }
     ],
-    "reviewSummary": "Reviewed the December 23 Codex release and compaction implementation, plus recent Pydantic AI and Claude Agent SDK releases. The Codex change provides a practical pre-dispatch regression test for context planning. The documented fix estimates pending user text in this runtime. Other request components and accurate provider token accounting depend on the integration.",
-    "reviewed": "2026-12-24",
-    "updated": "2026-12-24"
+    "reviewSummary": "Reviewed the December 24 OpenAI Agents SDK release and live-input guide, and compared the recent Hermes release. Live steering warrants a specific persistence and delivery-status test. The interruption rules and queue persistence described here apply to this SDK. Applications still need their own message tracking and safe handling of external tool outcomes.",
+    "reviewed": "2026-12-25",
+    "updated": "2026-12-25"
   },
-  "featuredSystemId": "tamper-evident-audit-log",
+  "featuredSystemId": "shared-expense-ledger",
   "trendHistory": [
+    {
+      "title": "Account for the next prompt before compacting an agent’s context",
+      "intro": "Codex 0.180.0, released December 23, fixes pre-turn context compaction to include an estimate of incoming user text. A conversation that seemed to fit before the next message can exceed the model’s context allowance when that message arrives. Check the estimated size of the next complete request before dispatching it.",
+      "points": [
+        {
+          "title": "Estimate the pending request, including the new input",
+          "text": "Reserve room for the next response and include existing history, current instructions, tool definitions, and new user content in your input estimate. If retained history uses 70,000 tokens and a new prompt adds 25,000, an illustrative soft input target of 80,000 has already been exceeded. Trigger your context policy before making that request."
+        },
+        {
+          "title": "Keep the incoming task intact during compaction",
+          "text": "Summarize older completed conversation context and preserve the pending user message. Retain the decisions, constraints, and artifact references the task needs. Recalculate the estimated request size once the summary is installed. If the new message alone is too large, apply your input handling policy instead of repeatedly summarizing unchanged history."
+        },
+        {
+          "title": "Test the turn that crosses your budget",
+          "text": "Use a fixture with history close to the soft limit, then introduce a larger next message. Verify the context planner runs before dispatch and the original task survives compaction. Also test a large first prompt, newly added instructions, and a new prompt arriving after a background summary. Log preflight estimates and observed usage to measure how much margin the estimator needs."
+        }
+      ],
+      "sourceTitle": "OpenAI Codex · 0.180.0 release",
+      "sourceUrl": "https://github.com/openai/codex/releases/tag/rust-v0.180.0",
+      "readingTitle": "Codex · Pre-turn compaction and pending user text",
+      "readingUrl": "https://github.com/openai/codex/pull/68618",
+      "readingSummary": "Explains how pending user text is estimated before compaction and describes the regression cases covered by the implementation.",
+      "sources": [
+        {
+          "title": "Codex 0.180.0 (December 23)",
+          "url": "https://github.com/openai/codex/releases/tag/rust-v0.180.0",
+          "note": "Ships the pre-turn compaction correction among its runtime fixes."
+        },
+        {
+          "title": "Codex pre-turn compaction implementation and tests",
+          "url": "https://github.com/openai/codex/pull/68618",
+          "note": "Estimates incoming user text, rechecks after background compaction, and distinguishes large prompts from compactable history."
+        },
+        {
+          "title": "Pydantic AI v2.84.0 (December 22)",
+          "url": "https://github.com/pydantic/pydantic-ai/releases/tag/v2.84.0",
+          "note": "Reviewed changes to capabilities and repository context handling."
+        },
+        {
+          "title": "Claude Agent SDK Python v0.2.204 (December 23)",
+          "url": "https://github.com/anthropics/claude-agent-sdk-python/releases/tag/v0.2.204",
+          "note": "Reviewed the release entry during the SDK check."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 23 Codex release and compaction implementation, plus recent Pydantic AI and Claude Agent SDK releases. The Codex change provides a practical pre-dispatch regression test for context planning. The documented fix estimates pending user text in this runtime. Other request components and accurate provider token accounting depend on the integration.",
+      "reviewed": "2026-12-24",
+      "updated": "2026-12-24"
+    },
     {
       "title": "Bound cumulative state-update work in agent interfaces",
       "intro": "The December 22 AG-UI TypeScript client update introduces a per-run limit on work created by JSON Patch copy operations. The December 21 MCP Python SDK release also adds limits at request-decoding and logging boundaries. Agent integrations need to control the amount of work a stream can create within a run, even when individual events look small.",
