@@ -618,11 +618,11 @@
       "id": "hash-maps",
       "title": "Hash maps",
       "subtitle": "Trade a little memory for fast lookups.",
-      "summary": "Record values or counts as you scan. A hash map can answer “have I seen this?” or “how often?” without repeatedly searching the whole input.",
+      "summary": "A hash map stores a value under a key for fast lookup. Choose what each key represents and what it needs to remember, such as an index, a count, or a group. A map can also tell a companion array exactly where to update an item.",
       "principles": [
-        "Choose a key that captures the property you need.",
-        "Update the map as each value is processed.",
-        "Be clear about whether your map stores indices, counts, or groups."
+        "Choose keys that answer the lookup you need, such as a number or sorted letter signature.",
+        "Make the stored value useful for the next step. It might be an index, a frequency, or the list of items sharing a key.",
+        "When a dictionary indexes a second structure, repair the dictionary entry each time an item moves."
       ],
       "conceptFrames": {
         "items": [
@@ -636,24 +636,23 @@
             "active": [
               0
             ],
-            "caption": "Before storing 2, compute the complement needed for target 9.",
-            "state": "need 7 · map = {}"
+            "state": "At index 0: need 7. Map {}",
+            "caption": "The current number is 2 and the target is 9. Check the complement before adding the current number."
+          },
+          {
+            "active": [
+              0
+            ],
+            "state": "Lookup misses. Store {2: 0}",
+            "caption": "Use the number as the key and its index as the stored value."
           },
           {
             "active": [
               0,
               1
             ],
-            "caption": "At 7, the map already contains its complement 2.",
-            "state": "2 found in O(1) average lookup"
-          },
-          {
-            "active": [
-              0,
-              1
-            ],
-            "caption": "Store the value and index only after checking, so one item cannot match itself.",
-            "state": "one pass · O(n) space"
+            "state": "At index 1: need 2. Result [0, 1]",
+            "caption": "The lookup retrieves index 0. Return the earlier and current indices."
           }
         ]
       },
@@ -696,7 +695,8 @@
             "steps": [
               "For 2, look up the number needed to reach 9, which is 7. The dictionary is empty, so store 2 at index 0.",
               "For 7, the number needed is 2. The dictionary already holds index 0.",
-              "Return index 0 and your current index 1."
+              "Return index 0 and your current index 1.",
+              "Quick check. For [3, 3] and target 6, which indices do you return? [0, 1]. The second 3 finds the earlier 3."
             ],
             "whyItWorks": "Every pair has a later index. When the scan reaches it, the earlier number is already in the dictionary.",
             "cost": "O(n) expected time and O(n) extra space.",
@@ -739,10 +739,11 @@
               {
                 "active": [
                   2,
-                  4
+                  4,
+                  5
                 ],
                 "caption": "“tan” and “nat” share key “ant”; “bat” starts another group.",
-                "state": "3 groups"
+                "state": "ant → [tan, nat]. abt → [bat]. Result: 3 groups"
               }
             ]
           },
@@ -752,7 +753,8 @@
             "steps": [
               "Sort the characters of eat to get the key aet. Start a list under that key.",
               "tea and ate produce the same key, so append both original words to the same list.",
-              "tan and nat produce ant. bat produces abt. Return the dictionary’s lists."
+              "tan and nat produce ant. bat produces abt. Return the dictionary’s lists.",
+              "Quick check. Do \"aab\" and \"aba\" share a group? Yes. Both sort to \"aab\" and keep both copies of a."
             ],
             "whyItWorks": "Two words with exactly the same letters and counts produce the same sorted string.",
             "cost": "For n words of length at most k, O(nk log k) time and O(nk) space including stored keys and groups.",
@@ -808,11 +810,95 @@
             "steps": [
               "Build a set of the numbers. When you inspect 4, notice that 3 exists, so 4 cannot start a run.",
               "At 1, check 0. It is absent, so 1 starts a run. Look up 2, 3, 4, and stop at missing 5.",
-              "Other starts such as 100 and 200 each give length 1. The best length is 4."
+              "Other starts such as 100 and 200 each give length 1. The best length is 4.",
+              "Quick check. What changes if another 1 appears? Nothing. The set stores 1 once, and [1, 2, 3, 4] still has length 4."
             ],
             "whyItWorks": "Only the smallest member of each run lacks a predecessor. Starting there means the successful forward lookups across all runs visit each distinct number once.",
             "cost": "O(n) expected time and O(n) extra space.",
             "pitfall": "Iterate the set itself so repeated copies of a run’s starting value do not make you count that run again."
+          }
+        },
+        {
+          "title": "Insert Delete GetRandom O(1)",
+          "number": 380,
+          "url": "https://leetcode.com/problems/insert-delete-getrandom-o1/",
+          "difficulty": "Medium",
+          "prompt": "Maintain a set with average constant-time insertion, deletion, and uniform random selection.",
+          "why": "Use a list for random indexing and a dictionary for finding each value’s index. To remove an item in the middle, move the last item into the gap, update its index, and pop the list’s last slot.",
+          "walkthrough": {
+            "input": "Start empty. Insert 10, 20, and 30. Remove 20. Ask for a random value. Remove 30. Try inserting 10 again and removing 20 again.",
+            "output": "The first three inserts and the removals of 20 and 30 return true. The random call returns either 10 or 30, each with probability one half. The duplicate insert and missing removal return false. The final list is [10].",
+            "steps": [
+              "Keep values as a list with no holes. The dictionary pos maps each value to the index where it lives. For a new value, append it and record its index. For an existing value, return false.",
+              "After inserting 10, 20, and 30, values = [10, 20, 30] and pos = {10: 0, 20: 1, 30: 2}. To delete 20, look up index 1. Read the last value 30 and overwrite index 1 with it.",
+              "Repair pos[30] to 1, pop the last slot, and delete pos[20]. The resulting list is [10, 30] and pos = {10: 0, 30: 1}. Picking a random integer index 0 or 1 uniformly returns each value with probability one half.",
+              "To remove 30, the index to delete is already the last slot. Pop it and remove its map entry. Trying to insert 10 again or remove missing 20 returns false. The final list stays [10].",
+              "Quick check. Starting from [10, 20, 30], what is pos[30] after deleting 10? It is 0. Move the final value 30 into index 0, pop the last slot, and leave 20 at its original index 1."
+            ],
+            "whyItWorks": "Every stored value occurs in exactly one list slot, and its dictionary entry points to that slot. Appending updates both structures. Deleting moves at most one remaining value and repairs its index. A uniform index choice therefore gives a uniform value choice.",
+            "cost": "With n stored values, each operation takes O(1) on average. List append is amortized constant time, removing its last element takes constant time, and dictionary operations take constant time on average. The list and map together use O(n) space.",
+            "pitfall": "Deleting from the middle of a normal list shifts later slots. Move the last item into the gap to avoid that work. Repair the moved item’s index and remove the deleted key, including when the removed value is already last."
+          },
+          "visual": {
+            "items": [
+              10,
+              20,
+              30
+            ],
+            "frames": [
+              {
+                "active": [
+                  0
+                ],
+                "state": "Insert 10. Values [10]. Positions {10:0}",
+                "caption": "Tiles name possible values. The list and map in the state show the current structure."
+              },
+              {
+                "active": [
+                  1
+                ],
+                "state": "Insert 20. Values [10, 20]. Positions {10:0,20:1}",
+                "caption": "The new item occupies index 1."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "Insert 30. Values [10, 20, 30]. Positions {10:0,20:1,30:2}",
+                "caption": "Append 30 and store index 2."
+              },
+              {
+                "active": [
+                  1,
+                  2
+                ],
+                "state": "Remove 20. Values [10, 30]. Positions {10:0,30:1}",
+                "caption": "Move 30 into index 1, repair its position, and pop its old slot. Delete key 20."
+              },
+              {
+                "active": [
+                  0,
+                  2
+                ],
+                "state": "Random index 0 or 1. Result 10 or 30",
+                "caption": "There are two occupied slots and two distinct values, so each value has probability one half."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "Remove 30. Values [10]. Positions {10:0}",
+                "caption": "30 already occupies the last slot, so pop it and remove its position without moving any other value."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Insert 10 and remove 20 both return false. Values [10]",
+                "caption": "The insert finds an existing key and the remove finds a missing key. Both leave the structure unchanged."
+              }
+            ]
           }
         }
       ],
@@ -830,13 +916,26 @@
           {
             "term": "Set",
             "definition": "A collection used to ask whether a key exists when no associated value is needed."
+          },
+          {
+            "term": "Hash",
+            "definition": "A number computed from a key that helps a dictionary decide where to look. The dictionary also checks key equality so distinct keys that share a hash can coexist."
+          },
+          {
+            "term": "Canonical key",
+            "definition": "A standard form shared by equivalent inputs. Sorting the letters gives anagrams such as eat and tea the same key, aet."
+          },
+          {
+            "term": "Uniform random choice",
+            "definition": "Every eligible item has the same chance of being selected. With two items, each has probability one half."
           }
         ],
         "steps": [
-          "Decide what repeated lookup is slowing down the simple solution.",
-          "Choose a key that lets you answer that lookup directly.",
-          "Choose the value you need to keep. Use a set when presence alone is enough.",
-          "Scan the input and check whether to look up before updating. For matching two positions, looking up first avoids matching a value with itself."
+          "Identify the repeated lookup. In Two Sum, at each number you need to know whether a different, earlier number can complete the target.",
+          "For [2, 7, 11, 15] and target 9, start with an empty dictionary. At index 0, the number 2 needs a 7 to reach 9. The lookup misses, so save key 2 with value 0.",
+          "At index 1, the number 7 needs a 2. The dictionary has key 2 with value 0, so return indices [0, 1]. Looking up before inserting keeps the current number from matching itself.",
+          "Choose what to remember for other problems. A set stores membership. A grouping dictionary stores a list at each key. A dictionary paired with an array can store the current index of each value.",
+          "For the integer-key examples, a hash lookup or update takes O(1) time on average. A pass over n entries can take O(n) expected time and O(n) extra space. Sorting words to construct keys adds its own cost."
         ],
         "check": {
           "question": "For nums = [3, 3] and target = 6, why should you look up 3 before recording the current index?",
@@ -9122,5 +9221,5 @@
       }
     }
   ],
-  "featuredTopicId": "graphs"
+  "featuredTopicId": "hash-maps"
 }

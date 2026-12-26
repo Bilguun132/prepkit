@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-25T08:01:56+08:00",
+  "lastUpdated": "2026-12-26T08:01:33+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -8649,6 +8649,171 @@
         ],
         "verify": "Test equal and explicit splits, replay a post-commit request, race correction and settlement confirmation, and compare every balance with the posting sum at the same revision. Assert the group net sum stays zero."
       }
+    },
+    "resumable-data-export": {
+      "intro": "Freeze the dataset snapshot and export plan. Read disjoint portions in parallel, publish one manifest of complete parts, and offer short-lived download links to the exact files.",
+      "sections": [
+        {
+          "title": "Scope the export and its completeness promise",
+          "body": "An authorized tenant administrator requests one activity-table export for a date range, checks progress, and downloads CSV part files. The result reflects a pinned table snapshot and a versioned output schema. It has a manifest containing one file per planned shard and a total row count. Later data updates appear in later exports. Scope the format to separate parts with no global row order, and keep joins, spreadsheet formatting, and immediate permission revocation for already issued URLs outside this baseline."
+        },
+        {
+          "title": "Allocate a job and protect the source snapshot",
+          "body": "Store a job in PostgreSQL keyed by tenant and request ID. Save its exact filters, output schema version, and permissions scope. Return the job ID and process it asynchronously. Capture the Iceberg snapshot ID once, save it on the job, and establish a snapshot tag with retention covering the job and retry window before making shards runnable. If tagging fails because the snapshot has expired, fail explicitly. Reuse the job’s pinned snapshot on retry. Plan disjoint date and ID ranges that cover the approved filter exactly. A large date partition may use smaller ID ranges to avoid a single long-running shard."
+        },
+        {
+          "title": "Generate independent parts and publish the manifest",
+          "body": "A worker claims a shard with a lease generation. It uses Spark’s Iceberg snapshot read to apply the authorized tenant predicate and shard boundaries, honoring the table’s recorded updates and deletes. Stream deterministic CSV formatting to a unique private S3 key for that attempt. Record the completed object version, byte count, checksum, and row count only if the worker still owns the shard. A retry can rebuild the same logical shard. Its result competes for one committed shard slot, and unreferenced attempt objects can be collected after a grace period. Once every expected shard is committed, atomically publish an immutable manifest record and mark the job ready. A failed or incomplete shard never appears in the downloadable manifest."
+        },
+        {
+          "title": "Download the exact parts and resume after a failure",
+          "body": "The download API checks current membership and export permission before authorizing access to a ready manifest or issuing a short-lived presigned S3 GET for a pinned part version. The client can resume a partially downloaded file with a byte-range request. If the link expires, obtain a new URL for the same version and resume at the saved offset. Verify the checksum on the complete file. Presigned URLs grant temporary access to whoever has them, so use narrow object permissions, short expiry, and avoid logging their query strings. Use a streaming authorization proxy when the product requires reauthorization of every read."
+        },
+        {
+          "title": "Recover and verify completeness",
+          "body": "The Iceberg snapshot is the authority for exported data. The job, committed shard records, and manifest are authoritative for the export attempt. Output files are materialized from the pinned snapshot. Test an insert or delete while shards run, a worker crash after upload, a late lease holder, a missing shard, and a download interrupted by URL expiry. Compare manifest counts and exported IDs with a query against the same snapshot and filter. Verify each checksum and check that an unauthorized tenant cannot obtain a new link."
+        }
+      ],
+      "board": [
+        {
+          "title": "Request an export and freeze its plan",
+          "steps": [
+            {
+              "name": "Tenant administrator",
+              "detail": "Requests an export with a date range and stable request ID."
+            },
+            {
+              "name": "Export API",
+              "detail": "Authorizes the request and saves the job and output schema version.",
+              "stackIds": [
+                "jobs"
+              ]
+            },
+            {
+              "name": "Export planner",
+              "detail": "Pins and retains one Iceberg snapshot, then records disjoint shards.",
+              "stackIds": [
+                "jobs",
+                "dataset"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Render parts and publish the manifest",
+          "steps": [
+            {
+              "name": "Export worker",
+              "detail": "Reads its tenant-filtered shard at the pinned snapshot.",
+              "stackIds": [
+                "dataset"
+              ]
+            },
+            {
+              "name": "Private object storage",
+              "detail": "Receives one complete part file and returns its version.",
+              "stackIds": [
+                "files"
+              ]
+            },
+            {
+              "name": "Shard registry",
+              "detail": "Commits one part, checksum, and row count per shard.",
+              "stackIds": [
+                "jobs"
+              ]
+            },
+            {
+              "name": "Manifest publisher",
+              "detail": "Marks the export ready once the complete planned set is present.",
+              "stackIds": [
+                "jobs"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Resume an interrupted download",
+          "steps": [
+            {
+              "name": "Download API",
+              "detail": "Rechecks authorization and issues a short-lived link for the exact version.",
+              "stackIds": [
+                "jobs",
+                "files"
+              ]
+            },
+            {
+              "name": "Client",
+              "detail": "Requests remaining bytes from the saved offset.",
+              "stackIds": [
+                "files"
+              ]
+            },
+            {
+              "name": "Client",
+              "detail": "Verifies the complete part checksum against the manifest."
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "dataset",
+          "name": "Apache Iceberg snapshots with Spark reads",
+          "role": "Supplies a fixed version of the source dataset to all workers.",
+          "reason": "Iceberg supports snapshot-specific reads. Snapshot tags retain older source versions while jobs and retries depend on them.",
+          "tradeoff": "Retaining snapshots keeps source data files longer. Budget tag lifetime and retries, and fail visibly if the selected version is no longer available.",
+          "highlight": true
+        },
+        {
+          "id": "jobs",
+          "name": "PostgreSQL export job and shard registry",
+          "role": "Stores request identity, snapshot and shard plan, committed parts, and ready manifests.",
+          "reason": "Unique shard keys and lease-checked commits let retries converge on one manifest entry per shard. A transaction exposes the completed manifest together with ready status.",
+          "tradeoff": "Skewed shards can delay the whole manifest. Bound work units, track worker health, and reclaim unused attempt files separately."
+        },
+        {
+          "id": "files",
+          "name": "Amazon S3 versioned output and byte-range GET",
+          "role": "Stores private, immutable export parts and delivers resumable downloads.",
+          "reason": "An object version identifies the exact file across retries. A byte-range GET lets a client continue from a saved byte offset.",
+          "tradeoff": "Short-lived presigned URLs remain usable by holders until expiry while valid. Use fresh authorization at issuance and retain referenced object versions for the promised download window.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Request a tenant export, generate independent parts, report status, and authorize resumable downloads.",
+        "constraints": "All parts use the same source snapshot and approved filter. Duplicate jobs and attempts must converge on one complete manifest. Downloads must resume against the original bytes.",
+        "outOfScope": "Joins, globally ordered output, client-side spreadsheet rendering, and unbounded retention.",
+        "entities": "Export job, tenant filter, snapshot ID and retention tag, shard plan, lease generation, part object version, checksum, manifest.",
+        "interfaces": [
+          {
+            "call": "POST /exports",
+            "purpose": "Create or recover a job for the same export request."
+          },
+          {
+            "call": "GET /exports/{id}",
+            "purpose": "Return progress and a manifest when all planned parts are complete."
+          },
+          {
+            "call": "POST /exports/{id}/parts/{part}/download",
+            "purpose": "Authorize and issue a fresh link for the specified part version."
+          }
+        ],
+        "baseline": "Persist the export request, pin an Iceberg snapshot, and plan nonoverlapping shards. Render each shard to versioned object storage and commit one part record. Publish the manifest when the planned set is complete, then authorize part downloads.",
+        "deepDives": [
+          {
+            "question": "How do parallel workers read one consistent dataset while the table changes?",
+            "response": "Bind every shard to one snapshot and keep it retained until work and retries finish. Use the table reader’s snapshot semantics so deletes and updates are interpreted at that version. Disjoint shard predicates cover each eligible row once, with no global order guarantee."
+          },
+          {
+            "question": "What if a worker dies after uploading a file or the client loses a download link?",
+            "response": "The next shard attempt writes to its own object key and claims the single committed part slot. An abandoned upload stays outside the manifest. The client requests a new authorized link to the same committed object version and resumes by byte range. The final checksum confirms the file matches the manifest."
+          }
+        ],
+        "verify": "Compare exported row IDs and counts with a pinned-snapshot query, change the source mid-run, crash a worker after upload, replay a shard, and interrupt a download across link expiry. Check manifest completeness, exact checksums, and current tenant authorization."
+      }
     }
   },
   "systems": [
@@ -9442,53 +9607,109 @@
         "Show how the service corrects an expense and handles a repeated settlement confirmation.",
         "Explain how to prove the balance view agrees with the expense history."
       ]
+    },
+    {
+      "id": "resumable-data-export",
+      "title": "Design a resumable bulk data export service",
+      "topic": "Pinned snapshots, parallel file generation, and resumable downloads",
+      "tag": "Advanced",
+      "scenario": "An administrator requests a large export of a tenant’s activity dataset while new rows are still arriving. The export must reflect one dataset version, support retries without duplicate rows, and allow interrupted downloads to resume.",
+      "guide": [
+        "Define which snapshot the export covers and when its results become downloadable.",
+        "Trace a request into independent work units, one part file, and the final manifest.",
+        "Explain how a failed worker retries and how expired snapshots or download access affect recovery.",
+        "Describe how to verify row coverage, checksums, and tenant isolation."
+      ]
     }
   ],
   "trend": {
-    "title": "Make live agent corrections durable and visible",
-    "intro": "The December 24 OpenAI Agents SDK release adds opt-in live input for a running agent. A follow-up can wait for the current request to finish. A correction can interrupt a model request the runtime can safely repeat, or wait for a later step. Applications need to show when the new input has actually reached the run.",
+    "title": "Check available accelerator memory before loading a local agent model",
+    "intro": "The December 25 AMD GAIA release candidate documents a setup fix that accounts for memory already used by other programs on a Windows integrated GPU. A model that fits nominal hardware capacity can still fail when the available graphics memory is smaller. Check the intended accelerator’s current memory budget before starting a load.",
     "points": [
       {
-        "title": "Distinguish a queued correction from an applied one",
-        "text": "Give each user message a stable identifier and show when it is accepted, delivered, or left pending. If the runtime queues a correction behind unsafe-to-repeat work, display that waiting state. When a tool call has already started, make its outcome visible and reconcile it before assuming a correction changed the result."
+        "title": "Measure the capacity the target device can use",
+        "text": "Identify the device and query its current memory use. Separate dedicated and shared memory where the runtime reports both. A shared graphics budget can be smaller than total free system RAM. If device telemetry is missing or incomparable, surface the uncertainty and follow a conservative admission policy."
       },
       {
-        "title": "Persist live input with the run",
-        "text": "Save incoming messages before enqueueing them and track which ones were durably consumed. If a worker stops between applying a message and checkpointing, reconcile its run state before resending. In this SDK the live input queue is process-local. RunState alone does not include messages that are still waiting in it. Inspect pending input after the run stops, and carry forward messages that the agent has yet to receive."
+        "title": "Budget for a usable session",
+        "text": "Estimate model weights, runtime buffers, and memory needed for the configured context and concurrency. Compare the estimate plus a margin with current availability. If it will not fit, show which resources are constrained and offer a smaller supported configuration when one is available. A successful preflight is a point-in-time estimate, so handle allocation failure and clean up partial loads."
       },
       {
-        "title": "Test timing and recovery with harmless work",
-        "text": "Send a correction before a provider request, during a repeatable model request, and while a mock tool is already running. Verify whether it is applied immediately or remains queued. Simulate a restart before delivery and a run ending with pending input. Check that pending input survives recovery, confirmed input is not resent, and the UI shows when delivery remains uncertain."
+        "title": "Test under changing device load",
+        "text": "Use telemetry fixtures for adequate memory, high use by another process, and a missing device reading. Verify a planned load is deferred when it exceeds the budget and that the reason is visible. Also test a change in availability between preflight and allocation. Collect actual peak usage to refine the estimate on the hardware you deploy."
       }
     ],
-    "sourceTitle": "OpenAI Agents SDK for Python · v0.30.0",
-    "sourceUrl": "https://github.com/openai/openai-agents-python/releases/tag/v0.30.0",
-    "readingTitle": "OpenAI Agents SDK · Keeping input when a run stops",
-    "readingUrl": "https://openai.github.io/openai-agents-python/running_agents/#keep-messages-when-a-run-stops",
-    "readingSummary": "Documents steering behavior, its effect on in-flight work, and how applications should handle pending messages across worker stops.",
+    "sourceTitle": "AMD GAIA · v0.28.2-rc20 release",
+    "sourceUrl": "https://github.com/amd/gaia/releases/tag/v0.28.2-rc20",
+    "readingTitle": "AMD GAIA · Graphics memory check before model load",
+    "readingUrl": "https://github.com/amd/gaia/pull/11102",
+    "readingSummary": "Explains why the previous estimate missed graphics memory held by other programs and which setup path the check covers.",
     "sources": [
       {
-        "title": "OpenAI Agents SDK for Python 0.30.0 (December 24)",
-        "url": "https://github.com/openai/openai-agents-python/releases/tag/v0.30.0",
-        "note": "Adds optional live follow-up and steering support for active runs."
+        "title": "AMD GAIA v0.28.2-rc20 (December 25)",
+        "url": "https://github.com/amd/gaia/releases/tag/v0.28.2-rc20",
+        "note": "The release candidate documents refusing a load that exceeds available graphics memory."
       },
       {
-        "title": "OpenAI Agents SDK running agents guide",
-        "url": "https://openai.github.io/openai-agents-python/running_agents/#keep-messages-when-a-run-stops",
-        "note": "Describes queue persistence, checkpoint boundaries, and recovery of pending user input."
+        "title": "AMD GAIA memory check implementation and tests",
+        "url": "https://github.com/amd/gaia/pull/11102",
+        "note": "Documents the Windows integrated-GPU calculation, device matching, and regression test coverage."
       },
       {
         "title": "Hermes Agent 1.1.0 release",
         "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0",
-        "note": "Reviewed its beta plugin SDK and offline plugin test support as a separate integration change."
+        "note": "Reviewed the recent plugin SDK and offline testing changes as separate agent runtime developments."
       }
     ],
-    "reviewSummary": "Reviewed the December 24 OpenAI Agents SDK release and live-input guide, and compared the recent Hermes release. Live steering warrants a specific persistence and delivery-status test. The interruption rules and queue persistence described here apply to this SDK. Applications still need their own message tracking and safe handling of external tool outcomes.",
-    "reviewed": "2026-12-25",
-    "updated": "2026-12-25"
+    "reviewSummary": "Reviewed the December 25 GAIA release candidate, its model-load check, and the recent Hermes release. This adds an accelerator-memory admission test to earlier context and run-budget guidance. The documented change is scoped to a particular setup path. Memory accounting and admission thresholds should be measured on each deployment environment.",
+    "reviewed": "2026-12-26",
+    "updated": "2026-12-26"
   },
-  "featuredSystemId": "shared-expense-ledger",
+  "featuredSystemId": "resumable-data-export",
   "trendHistory": [
+    {
+      "title": "Make live agent corrections durable and visible",
+      "intro": "The December 24 OpenAI Agents SDK release adds opt-in live input for a running agent. A follow-up can wait for the current request to finish. A correction can interrupt a model request the runtime can safely repeat, or wait for a later step. Applications need to show when the new input has actually reached the run.",
+      "points": [
+        {
+          "title": "Distinguish a queued correction from an applied one",
+          "text": "Give each user message a stable identifier and show when it is accepted, delivered, or left pending. If the runtime queues a correction behind unsafe-to-repeat work, display that waiting state. When a tool call has already started, make its outcome visible and reconcile it before assuming a correction changed the result."
+        },
+        {
+          "title": "Persist live input with the run",
+          "text": "Save incoming messages before enqueueing them and track which ones were durably consumed. If a worker stops between applying a message and checkpointing, reconcile its run state before resending. In this SDK the live input queue is process-local. RunState alone does not include messages that are still waiting in it. Inspect pending input after the run stops, and carry forward messages that the agent has yet to receive."
+        },
+        {
+          "title": "Test timing and recovery with harmless work",
+          "text": "Send a correction before a provider request, during a repeatable model request, and while a mock tool is already running. Verify whether it is applied immediately or remains queued. Simulate a restart before delivery and a run ending with pending input. Check that pending input survives recovery, confirmed input is not resent, and the UI shows when delivery remains uncertain."
+        }
+      ],
+      "sourceTitle": "OpenAI Agents SDK for Python · v0.30.0",
+      "sourceUrl": "https://github.com/openai/openai-agents-python/releases/tag/v0.30.0",
+      "readingTitle": "OpenAI Agents SDK · Keeping input when a run stops",
+      "readingUrl": "https://openai.github.io/openai-agents-python/running_agents/#keep-messages-when-a-run-stops",
+      "readingSummary": "Documents steering behavior, its effect on in-flight work, and how applications should handle pending messages across worker stops.",
+      "sources": [
+        {
+          "title": "OpenAI Agents SDK for Python 0.30.0 (December 24)",
+          "url": "https://github.com/openai/openai-agents-python/releases/tag/v0.30.0",
+          "note": "Adds optional live follow-up and steering support for active runs."
+        },
+        {
+          "title": "OpenAI Agents SDK running agents guide",
+          "url": "https://openai.github.io/openai-agents-python/running_agents/#keep-messages-when-a-run-stops",
+          "note": "Describes queue persistence, checkpoint boundaries, and recovery of pending user input."
+        },
+        {
+          "title": "Hermes Agent 1.1.0 release",
+          "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0",
+          "note": "Reviewed its beta plugin SDK and offline plugin test support as a separate integration change."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 24 OpenAI Agents SDK release and live-input guide, and compared the recent Hermes release. Live steering warrants a specific persistence and delivery-status test. The interruption rules and queue persistence described here apply to this SDK. Applications still need their own message tracking and safe handling of external tool outcomes.",
+      "reviewed": "2026-12-25",
+      "updated": "2026-12-25"
+    },
     {
       "title": "Account for the next prompt before compacting an agent’s context",
       "intro": "Codex 0.180.0, released December 23, fixes pre-turn context compaction to include an estimate of incoming user text. A conversation that seemed to fit before the next message can exceed the model’s context allowance when that message arrives. Check the estimated size of the next complete request before dispatching it.",
