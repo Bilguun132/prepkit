@@ -4568,12 +4568,13 @@
     {
       "id": "greedy-intervals",
       "title": "Intervals and greedy algorithms",
-      "subtitle": "Merge ranges, schedule compatible intervals, and track reachability.",
-      "summary": "Sort by start time to merge intervals and by finish time to keep the most compatible intervals. Jump Game applies greedy reasoning to array reachability.",
+      "subtitle": "Merge ranges, keep compatible bookings, and find the fewest points that cover a set of ranges.",
+      "summary": "Intervals are ranges with endpoints. In this room-booking example, sorting by finish time and choosing the earliest available finish maximizes the number of bookings.",
       "principles": [
-        "For maximum compatible intervals, sort by finish time and keep the next interval that fits.",
-        "For merging, sort by start time and extend the current end until you find a gap.",
-        "Check the boundary rule. An equal end and start can mean compatible bookings or a shared point to merge."
+        "To merge ranges, sort by start and keep extending the right end of the current range until there is a gap.",
+        "To keep as many non-overlapping bookings as possible on one resource, sort by finish time. Each accepted booking leaves the room available as early as possible.",
+        "To find the fewest points that hit every closed range, sort by finish time and place a point at the end of the first range that still needs one.",
+        "Read the endpoint rules for each question. A room can be free at the exact moment a second booking begins. Two closed ranges meeting at one point can share an arrow."
       ],
       "conceptFrames": {
         "items": [
@@ -4679,10 +4680,7 @@
                 "caption": "Start 8 touches the current range and extends it to 10."
               },
               {
-                "active": [
-                  2,
-                  4
-                ],
+                "active": [],
                 "state": "Result: [[1, 4], [7, 10]]",
                 "caption": "The scan is finished. Emit the current range too."
               }
@@ -4695,10 +4693,11 @@
               "Sort by start and open [1,2]. The next interval [2,4] touches it, so extend the end to 4.",
               "Process [3,3]. It lies inside [1,4], so the current interval stays [1,4].",
               "The start 7 is after the current end 4. Save [1,4] and open [7,8].",
-              "Merge the touching interval [8,10] into [7,10], then save the final current interval."
+              "Merge the touching interval [8,10] into [7,10], then save the final current interval.",
+              "Quick check. What do [1,4] and [4,6] merge into? The answer is [1,6]. Both closed intervals include 4, so there is no gap."
             ],
             "whyItWorks": "After sorting, an interval that starts after the current end proves there is a gap. Every later start is at least as large, so the current interval is complete and can be emitted.",
-            "cost": "O(n log n) time to sort and O(n) to scan. Up to O(n) space is needed for the result, plus the space used by sorting.",
+            "cost": "Sorting n intervals takes O(n log n) time. Walking through the sorted intervals takes O(n) time. The result has at most n intervals, plus any temporary space used by the sort.",
             "pitfall": "Use max(current_end, next_end). Setting the end to the next end unconditionally would shrink the result when the next interval is contained."
           }
         },
@@ -4766,11 +4765,91 @@
               "Sort by end time. Keep [2,3] first because it finishes earliest.",
               "Keep [3,4] and then [4,5]. Each begins right at the previous end.",
               "Skip [1,6]. Its start is before the last accepted end, 5.",
-              "Keep [5,7]. Subtract the four kept intervals from the five inputs to get one removal."
+              "Keep [5,7]. Subtract the four kept intervals from the five inputs to get one removal.",
+              "Quick check. Can you keep both [1,2] and [2,3] in this problem? Yes. The problem explicitly allows touching endpoints, so you remove zero intervals."
             ],
             "whyItWorks": "In any optimal solution, the first selected interval finishes at or after the earliest finish. Swapping in the earliest finisher leaves every later choice valid. The same argument applies after each chosen interval.",
-            "cost": "O(n log n) time for sorting and a linear scan. Beyond sorting, you need only the last accepted end and a count.",
+            "cost": "Sorting n intervals takes O(n log n) time. The scan takes O(n) time and keeps a count and last end, which take constant extra space beyond sorting.",
             "pitfall": "Use start ≥ last_end. A strict greater-than check would incorrectly reject touching intervals for this problem."
+          }
+        },
+        {
+          "title": "Minimum Number of Arrows to Burst Balloons",
+          "difficulty": "Medium",
+          "number": 452,
+          "url": "https://leetcode.com/problems/minimum-number-of-arrows-to-burst-balloons/",
+          "prompt": "Each balloon spans a closed horizontal range. Find the fewest vertical arrows needed to hit every balloon.",
+          "why": "Sort by the right edge. The first balloon still uncovered forces an arrow somewhere in its range. Its right edge reaches every remaining balloon that an earlier choice could reach.",
+          "visual": {
+            "items": [
+              "[7,10]",
+              "[1,4]",
+              "[4,7]",
+              "[2,6]",
+              "[8,11]"
+            ],
+            "frames": [
+              {
+                "active": [
+                  1,
+                  3,
+                  2,
+                  0,
+                  4
+                ],
+                "state": "Finish order: [1,4], [2,6], [4,7], [7,10], [8,11]",
+                "caption": "Sort by right endpoint. [1,4] ends first."
+              },
+              {
+                "active": [
+                  1
+                ],
+                "state": "Shoot at 4. Arrows: [4]",
+                "caption": "The first balloon needs an arrow. Place it at its right edge, 4."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "2 ≤ 4 ≤ 6. Arrows: [4]",
+                "caption": "The arrow at 4 also hits [2,6]."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "4 ≤ 4 ≤ 7. Arrows: [4]",
+                "caption": "The arrow at 4 hits [4,7] exactly on its left edge. The endpoints count."
+              },
+              {
+                "active": [
+                  0
+                ],
+                "state": "7 > 4. Arrows: [4, 10]",
+                "caption": "The balloon [7,10] starts past the previous arrow, so place a new one at 10."
+              },
+              {
+                "active": [
+                  4
+                ],
+                "state": "8 ≤ 10 ≤ 11. Result: 2 arrows",
+                "caption": "The second arrow also hits [8,11]. All five balloons are covered."
+              }
+            ]
+          },
+          "walkthrough": {
+            "input": "Balloon ranges [[7,10], [1,4], [4,7], [2,6], [8,11]]. An arrow at x hits a balloon if start ≤ x ≤ end.",
+            "output": "2 arrows. Shooting at x = 4 and x = 10 is one optimal answer.",
+            "steps": [
+              "Sort by right edge. The order is [1,4], [2,6], [4,7], [7,10], [8,11].",
+              "The first balloon [1,4] needs an arrow. Place one at 4, its rightmost point.",
+              "Skip [2,6] because 4 is inside it. Skip [4,7] because its left edge is also 4.",
+              "The balloon [7,10] starts after 4, so it needs a new arrow. Place it at 10, which also hits [8,11].",
+              "Quick check. How many arrows cover [1,3] and [3,5]? One at 3. The ranges share that endpoint, which is enough for a single arrow."
+            ],
+            "whyItWorks": "Every solution must place an arrow in the first uncovered balloon. Call its right edge r. Move that arrow right to r. Any other uncovered balloon it hit starts at or before the old arrow and ends at or after r, since r is the smallest remaining right edge. The moved arrow still hits it. Remove the covered balloons and repeat.",
+            "cost": "Sorting n balloons takes O(n log n) time, then checking each balloon once takes O(n) time. The scan only needs the last arrow position and count, so it uses O(1) extra space beyond sorting.",
+            "pitfall": "Shoot a new arrow only when the next start is strictly greater than the previous arrow position. Equality means the previous arrow hits the endpoint. Placing the new arrow at the start of a range can also miss balloons its right edge would hit."
           }
         },
         {
@@ -4778,7 +4857,7 @@
           "difficulty": "Medium",
           "number": 55,
           "url": "https://leetcode.com/problems/jump-game/",
-          "prompt": "Greedy reachability practice. Given the maximum jump from each index, determine whether you can reach the last index.",
+          "prompt": "Apply a greedy choice to a different problem. Given the maximum jump at each position, decide if you can reach the last position.",
           "why": "Track the farthest reachable index. Every reachable index can extend this boundary. If the scan passes the boundary, no unvisited index can help.",
           "visual": {
             "items": [
@@ -4820,7 +4899,8 @@
             "steps": [
               "Start at index 0, the only position known to be reachable.",
               "From reachable index 0, the maximum jump is 2. Indices 1 and 2 are both available, so the boundary becomes 2.",
-              "Visit index 1 in the scan. It can reach 1 + 3 = 4, so the boundary moves to the last index and you can return True."
+              "Visit index 1 in the scan. It can reach 1 + 3 = 4, so the boundary moves to the last index and you can return True.",
+              "Quick check. Can you reach the last index of [1,0,2]? No. Index 0 reaches index 1, which cannot extend the boundary. Index 2 has a larger number, but you cannot reach it."
             ],
             "whyItWorks": "You can take any jump length up to the current limit. Extending from a reachable index makes all positions up to the new boundary reachable. If the next index is beyond that boundary, no reachable position has a jump that crosses it.",
             "cost": "O(n) time to scan at most n indices and O(1) extra space for the boundary.",
@@ -4829,34 +4909,39 @@
         }
       ],
       "lesson": {
-        "intuition": "Suppose several meetings compete for one room. You want the most meetings, regardless of their length. The first accepted meeting should finish as early as possible. If you replaced the first meeting in any valid schedule with an earlier-finishing one, the other meetings would still fit.",
+        "intuition": "Imagine you can accept meetings for just one room. You want to fit as many meetings as possible, and every meeting counts equally. First pick the meeting that gives the room back soonest. You can show this does as well as the first choice in any schedule with the maximum number of meetings. Merging intervals is a different goal. There you want to preserve every covered time, so you scan in start order.",
         "terms": [
           {
             "term": "Interval",
-            "definition": "A start and an end, such as a booking from time 2 to time 5."
+            "definition": "A range with a start and an end, such as a booking from time 2 to time 5."
           },
           {
-            "term": "Compatible",
-            "definition": "Two bookings can both be accepted if one finishes before or just when the other starts in this example."
+            "term": "Included and excluded endpoints",
+            "definition": "A bracket includes that endpoint and a parenthesis excludes it. [0, 2) uses the room from time 0 until, but excluding, time 2. [0, 2] includes both 0 and 2."
+          },
+          {
+            "term": "Compatible bookings",
+            "definition": "Bookings for a single room that can both happen. One booking can start exactly when the previous one ends."
           },
           {
             "term": "Greedy choice",
-            "definition": "A local choice you commit to because you can show it preserves an optimal answer."
+            "definition": "An immediate choice you commit to. It solves an optimization problem when you can prove that it still leaves an optimal answer possible."
           },
           {
             "term": "Exchange argument",
-            "definition": "A proof that swaps part of an optimal solution for your choice without hurting the result."
+            "definition": "A proof that replaces a choice in a best possible answer with your choice while keeping the answer just as good."
           }
         ],
         "steps": [
-          "For room scheduling, sort the requests by when they finish. This puts the booking that leaves the most time after it first.",
-          "Keep the first booking. Scan the rest and accept a booking only if its start is at least the end of the last accepted one.",
-          "An optimal schedule can start with your choice. Replace its first booking with yours, which finishes no later, and keep the remaining schedule.",
-          "Repeat the same reasoning after every choice. Sorting takes O(n log n) time, then the scan takes O(n)."
+          "Start with [0, 4), [0, 2), [2, 5), and [5, 6). Sort by finishing time and keep [0, 2) first because it ends at 2.",
+          "Skip [0, 4) because the room is already booked when it starts. Keep [2, 5) because time 2 is free. Update the last finish to 5.",
+          "Keep [5, 6) because it starts at 5. The final schedule has three bookings.",
+          "To see why the first choice was safe, take any schedule with the most bookings. Its first meeting finishes at time 2 or later. Replace it with [0, 2). All the other meetings can keep their original times. Repeat this argument whenever the room becomes free.",
+          "Sorting n bookings takes O(n log n) time. The scan visits each booking once, taking O(n) time. To return only the count, track the most recent finish and one count beyond the work space of the sort."
         ],
         "check": {
-          "question": "After keeping the booking [0, 2), should you keep [2, 5) next if bookings can start the instant another ends?",
-          "answer": "Yes. Its start equals the prior end, so they are compatible under this rule. Move the last accepted end to 5."
+          "question": "Why could taking the shortest meeting first fail on [0, 4), [3, 5), and [4, 8)? What should you take instead?",
+          "answer": "[3, 5) is the shortest but overlaps both other meetings, so you keep only one. Taking [0, 4) first leaves time for [4, 8). The two meetings are compatible because the first releases the room exactly at time 4."
         }
       }
     },
@@ -9221,5 +9306,5 @@
       }
     }
   ],
-  "featuredTopicId": "hash-maps"
+  "featuredTopicId": "greedy-intervals"
 }

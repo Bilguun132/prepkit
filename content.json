@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-26T08:01:33+08:00",
+  "lastUpdated": "2026-12-27T08:07:00+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -8814,6 +8814,223 @@
         ],
         "verify": "Compare exported row IDs and counts with a pinned-snapshot query, change the source mid-run, crash a worker after upload, replay a shard, and interrupt a download across link expiry. Check manifest completeness, exact checksums, and current tenant authorization."
       }
+    },
+    "live-event-captioning": {
+      "intro": "Transcribe each event once. Stream provisional text for responsiveness and keep a durable sequence of final captions anchored to the same timeline as the video.",
+      "sections": [
+        {
+          "title": "Scope and latency",
+          "body": "Start with one mixed audio track and one caption language per event, running in one region. Assume the media pipeline already provides playback timestamps and a replay window. Aim for p95 under 1.5 seconds from a spoken word reaching caption ingest to the corresponding draft becoming available at a delivery gateway during normal operation. Measure caption-to-video skew separately at the player because video has its own buffering delay."
+        },
+        {
+          "title": "Ingest and transcribe",
+          "body": "The media encoder sends 100 ms PCM chunks with event ID, monotonically increasing chunk sequence, sample position and media time. At 16 kHz and 16 bits per sample, mono PCM is 32 KB/s per event. A thousand active events therefore produce about 32 MB/s of audio before replication or framing. Key a short-retention Kafka topic by event ID, deduplicate producer retries by chunk sequence, and keep one active transcription session per event. Budget and request concurrency quota for peak events before relying on a single provider region. Preserve the mapping from each session’s audio offsets to the media timeline, including any discontinuity."
+        },
+        {
+          "title": "Publish drafts and final cues",
+          "body": "Use Amazon Transcribe Streaming partial results as replaceable drafts. Allow the adapter to publish one open draft per event with a worker epoch, expected next final sequence and increasing revision. When the provider emits a completed segment, commit a caption cue and next sequence in one PostgreSQL transaction guarded by the current worker epoch and the expected previous sequence. If the write times out, read back its sequence before retrying. Also commit the input position needed to start a replacement session at the end of that segment, including a sample offset inside a Kafka record when needed. Publish drafts and committed finals on one Redis Pub/Sub channel per event. The caption store is authoritative for final text and explicit gap records. Provider drafts and gateway caches can be discarded."
+        },
+        {
+          "title": "Deliver to viewers and catch up",
+          "body": "Each gateway shares one Redis subscription per event across its authorized viewers. Coalesce draft revisions for slow viewers and disconnect clients whose final backlog exceeds a bound so they can replay from their cursor. On reconnect, fetch final cues in increasing sequence after the last applied cursor. For a fresh live connection, send the current cue window and its final-sequence checkpoint from one database snapshot before switching to live delivery. Gateways subscribe before reading catch-up records, merge by sequence, and periodically check the durable log to recover a dropped notification. Use an index on event and media time for seeks and return any cue that overlaps the requested window. Render cues against the current media position. Rewound viewers use final cues, while near-live viewers may see a draft replaced by its final cue."
+        },
+        {
+          "title": "Restart and verify",
+          "body": "Fence the old worker by advancing the stream epoch before a replacement can write. Discard the old draft and reread retained audio starting at the first uncommitted sample. The replacement’s speech segmentation may differ; require monotonic media ranges for finalized cues. If the checkpoint has expired or a worker cannot catch up within the live latency budget, commit a gap cue with the affected time range and start a fresh transcription session at the new position. Test duplicate audio chunks, an ASR disconnect mid-sentence, a crash after final commit before notification, a delayed old-worker result, and reconnects across the catch-up handoff."
+        }
+      ],
+      "board": [
+        {
+          "title": "Turn event audio into captions",
+          "steps": [
+            {
+              "name": "Media encoder",
+              "detail": "Sends audio chunk 430 with its media timestamp."
+            },
+            {
+              "name": "Audio buffer",
+              "detail": "Keeps event chunks ordered and briefly replayable.",
+              "stackIds": [
+                "audio-log"
+              ]
+            },
+            {
+              "name": "Transcription worker",
+              "detail": "Streams audio and emits a replaceable caption draft.",
+              "stackIds": [
+                "speech"
+              ]
+            },
+            {
+              "name": "Caption store",
+              "detail": "Commits the final cue and advances the committed audio position.",
+              "stackIds": [
+                "captions"
+              ]
+            },
+            {
+              "name": "Caption channel",
+              "detail": "Publishes draft revisions and committed cue notifications.",
+              "stackIds": [
+                "fanout"
+              ]
+            },
+            {
+              "name": "Caption gateway",
+              "detail": "Fans out drafts and committed finals on an event connection.",
+              "stackIds": [
+                "delivery"
+              ]
+            },
+            {
+              "name": "Video player",
+              "detail": "Displays the cue at the matching video playback time."
+            }
+          ]
+        },
+        {
+          "title": "Reconnect or seek",
+          "steps": [
+            {
+              "name": "Video player",
+              "detail": "Sends its last applied final sequence or the seek time."
+            },
+            {
+              "name": "Caption gateway",
+              "detail": "Subscribes before fetching catch-up to cover concurrent updates.",
+              "stackIds": [
+                "delivery",
+                "fanout"
+              ]
+            },
+            {
+              "name": "Caption store",
+              "detail": "Returns cue history by sequence or media-time range.",
+              "stackIds": [
+                "captions"
+              ]
+            },
+            {
+              "name": "Caption gateway",
+              "detail": "Merges history with live finals and suppresses duplicate sequences.",
+              "stackIds": [
+                "delivery"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover a stalled transcription worker",
+          "steps": [
+            {
+              "name": "Worker coordinator",
+              "detail": "Advances the event epoch so stale final writes are rejected.",
+              "stackIds": [
+                "captions"
+              ]
+            },
+            {
+              "name": "Replacement worker",
+              "detail": "Reads the committed audio checkpoint and reopens the audio log.",
+              "stackIds": [
+                "captions",
+                "audio-log"
+              ]
+            },
+            {
+              "name": "Speech service",
+              "detail": "Retranscribes available audio after the checkpoint.",
+              "stackIds": [
+                "speech"
+              ]
+            },
+            {
+              "name": "Caption store",
+              "detail": "Commits new cues or records an explicit gap if audio is unavailable.",
+              "stackIds": [
+                "captions"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "audio-log",
+          "name": "Apache Kafka",
+          "role": "A short replay buffer for incoming audio.",
+          "reason": "Key each event to a partition and use record offsets to reread retained chunks after worker failure. Within a partition, offsets track append order.",
+          "tradeoff": "Retention and broker capacity bound recovery. Application-level chunk sequence detects duplicates and gaps. Raw audio retention also increases storage and privacy costs.",
+          "highlight": true
+        },
+        {
+          "id": "speech",
+          "name": "Amazon Transcribe Streaming",
+          "role": "Streaming automatic speech recognition.",
+          "reason": "Partial and complete results give us two display states, and result times are relative to the input audio. The adapter maps those times to the original media timeline.",
+          "tradeoff": "Draft words can change as context arrives. Partial-result stabilization can improve display responsiveness at some cost to accuracy. Session quotas and restarts limit how quickly the service can recover.",
+          "highlight": true
+        },
+        {
+          "id": "captions",
+          "name": "PostgreSQL",
+          "role": "Authoritative final cues and stream checkpoints.",
+          "reason": "A row lock serializes writes per event, and a transaction commits the cue, epoch check and cursor together. Indexes serve replay by sequence and seek by media time.",
+          "tradeoff": "The serialized row limits finalization per event. Share catch-up reads across gateways and avoid taking this lock for each provisional rewrite.",
+          "highlight": true
+        },
+        {
+          "id": "fanout",
+          "name": "Redis Pub/Sub",
+          "role": "Low-latency updates from worker to gateways.",
+          "reason": "Gateways subscribe once to an event channel and fan messages out to their local viewers.",
+          "tradeoff": "Subscribers can miss a message during a disconnect. Recover finals from the PostgreSQL cursor and discard stale drafts.",
+          "highlight": true
+        },
+        {
+          "id": "delivery",
+          "name": "Server-Sent Events",
+          "role": "Push updates down a one-way HTTP stream.",
+          "reason": "Keep a connection open for drafts and numbered finals; reconnect using the last applied final sequence and replay from durable storage.",
+          "tradeoff": "Connection count and proxy buffering need management. The stream transport provides no durable app history on its own."
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Let organizers enable one caption track and let viewers follow live, reconnect, and seek within the video replay window.",
+        "constraints": "Support up to 1,000 simultaneous broadcasts and a large audience on a single event. Target p95 draft availability under 1.5 seconds from audio ingest. Captions must use video playback time and finalized cues must replay in order.",
+        "outOfScope": "Translation, offline transcript editing, and delivery of the video itself.",
+        "entities": "Event stream and worker epoch, timestamped audio chunk, replaceable draft, final cue or gap, and a committed caption sequence with audio checkpoint.",
+        "interfaces": [
+          {
+            "call": "PUT /events/{id}/caption-track",
+            "purpose": "Enable a caption track and record the configured language."
+          },
+          {
+            "call": "ingest(eventId, chunkSeq, mediaTime, audio)",
+            "purpose": "Send timestamped PCM from the authorized media pipeline."
+          },
+          {
+            "call": "GET /events/{id}/captions/live?after={seq}",
+            "purpose": "Replay committed cues after the applied sequence and subscribe to new finals and drafts."
+          },
+          {
+            "call": "GET /events/{id}/captions?fromMs={time}&toMs={time}",
+            "purpose": "Read finalized cues overlapping a requested media window."
+          }
+        ],
+        "baseline": "The encoder writes time-stamped PCM chunks to an ordered replay buffer. One worker transcribes the stream and maps draft and final text to playback time. It saves each final and its audio checkpoint together. The gateway then pushes captions to viewers and the player displays them against its video clock.",
+        "deepDives": [
+          {
+            "question": "How do live text revisions and replays stay consistent?",
+            "response": "Treat a draft as replaceable text for the next unfinalized cue. Key its revisions by worker epoch and expected next final sequence; discard stale draft revisions after that sequence becomes final. Replay final sequences from PostgreSQL, merge with live messages by sequence, and catch any missed notification with a cursor read. Drafts give lower perceived latency at the cost of occasional changed words."
+          },
+          {
+            "question": "What if a worker drops halfway through a caption?",
+            "response": "Advance the worker epoch and abandon its open draft. Start a new recognition session from the last committed audio position and map its times back to media time. Atomically commit each new immutable cue with the checkpoint and reject writes under the old epoch. If audio is outside the recovery window or catch-up would take too long, write an explicit gap and resume near live. More retained audio improves recovery coverage but increases storage and privacy exposure."
+          }
+        ],
+        "verify": "Use timestamped speech and exercise a burst of reconnects to one popular event. Kill the worker before final commit and again after commit but before fan-out. Check that the player corrects the draft, replays every final sequence once, marks unavailable audio as a gap, and keeps timestamps aligned. Measure draft latency and caption-to-video skew separately."
+      }
     }
   },
   "systems": [
@@ -9620,53 +9837,114 @@
         "Explain how a failed worker retries and how expired snapshots or download access affect recovery.",
         "Describe how to verify row coverage, checksums, and tenant isolation."
       ]
+    },
+    {
+      "id": "live-event-captioning",
+      "title": "Design live captions for streamed events",
+      "topic": "Streaming transcription, media timestamps, and recovery without duplicate captions",
+      "tag": "Advanced",
+      "scenario": "Event organizers enable captions for an existing live stream. Viewers need fast captions, stable text for replay and seeking, and automatic recovery after a brief disconnect. One mixed audio track feeds each broadcast, including events with very large audiences.",
+      "guide": [
+        "Define what viewers see while a caption is being revised and when they rewind.",
+        "Trace one audio chunk through live transcription, the final caption store, and the video player.",
+        "Explain how you reconnect a viewer or restart a transcription worker without duplicating a caption.",
+        "Describe a test that measures latency, caption alignment, and recovery under load."
+      ]
     }
   ],
   "trend": {
-    "title": "Check available accelerator memory before loading a local agent model",
-    "intro": "The December 25 AMD GAIA release candidate documents a setup fix that accounts for memory already used by other programs on a Windows integrated GPU. A model that fits nominal hardware capacity can still fail when the available graphics memory is smaller. Check the intended accelerator’s current memory budget before starting a load.",
+    "title": "Sync voice-agent memory to what the listener actually heard",
+    "intro": "The December 26 vLLM-Omni release candidate improves how MiniCPM-o 4.5 handles an interruption. It uses playback progress to remove unheard assistant output from the model’s working context while retaining incoming user media. If your voice agent can generate audio faster than the client can play it, track playback progress explicitly.",
     "points": [
       {
-        "title": "Measure the capacity the target device can use",
-        "text": "Identify the device and query its current memory use. Separate dedicated and shared memory where the runtime reports both. A shared graphics budget can be smaller than total free system RAM. If device telemetry is missing or incomparable, surface the uncertainty and follow a conservative admission policy."
+        "title": "Separate generated, buffered, and played audio",
+        "text": "Track playback progress against a response ID and the amount played within that response. Advance it from the player as audio is presented, since receiving a packet or putting it in a queue does not mean the listener heard it. If progress reports stall, bound how far generation can get ahead or use a conservative recovery path."
       },
       {
-        "title": "Budget for a usable session",
-        "text": "Estimate model weights, runtime buffers, and memory needed for the configured context and concurrency. Compare the estimate plus a margin with current availability. If it will not fit, show which resources are constrained and offer a smaller supported configuration when one is available. A successful preflight is a point-in-time estimate, so handle allocation failure and clean up partial loads."
+        "title": "Stop playback and reconcile conversation state",
+        "text": "When the user interrupts, stop the current playback, discard queued audio for that response, and cancel unfinished generation. Use the last played position to trim the interrupted response through the provider’s supported mechanism. Preserve new user audio that arrived during the interruption. OpenAI’s Realtime guide documents this distinction for WebSocket clients whose playback buffers are managed in the app."
       },
       {
-        "title": "Test under changing device load",
-        "text": "Use telemetry fixtures for adequate memory, high use by another process, and a missing device reading. Verify a planned load is deferred when it exceeds the budget and that the reason is visible. Also test a change in availability between preflight and allocation. Collect actual peak usage to refine the estimate on the hardware you deploy."
+        "title": "Test while audio is still playing after generation ends",
+        "text": "Force a playback buffer to build up, then interrupt partway through it. Check that no late packet restarts the interrupted audio and that the next turn does not treat unheard output as something already said. Repeat after the provider reports generation complete but the player still has audio queued. Measure interruption-to-silence latency, the accuracy of the playback cutoff, and whether any user speech was lost."
       }
     ],
-    "sourceTitle": "AMD GAIA · v0.28.2-rc20 release",
-    "sourceUrl": "https://github.com/amd/gaia/releases/tag/v0.28.2-rc20",
-    "readingTitle": "AMD GAIA · Graphics memory check before model load",
-    "readingUrl": "https://github.com/amd/gaia/pull/11102",
-    "readingSummary": "Explains why the previous estimate missed graphics memory held by other programs and which setup path the check covers.",
+    "sourceTitle": "vLLM-Omni · v0.36.0rc1 release",
+    "sourceUrl": "https://github.com/vllm-project/vllm-omni/releases/tag/v0.36.0rc1",
+    "readingTitle": "vLLM-Omni · MiniCPM-o 4.5 interruption handling",
+    "readingUrl": "https://github.com/vllm-project/vllm-omni/pull/12023",
+    "readingSummary": "Shows how playback acknowledgements constrain generated audio and how the runtime drops unheard assistant output while retaining incoming user media.",
     "sources": [
       {
-        "title": "AMD GAIA v0.28.2-rc20 (December 25)",
-        "url": "https://github.com/amd/gaia/releases/tag/v0.28.2-rc20",
-        "note": "The release candidate documents refusing a load that exceeds available graphics memory."
+        "title": "vLLM-Omni v0.36.0rc1 (December 26)",
+        "url": "https://github.com/vllm-project/vllm-omni/releases/tag/v0.36.0rc1",
+        "note": "Release candidate notes identify a change to interruption handling for MiniCPM-o 4.5."
       },
       {
-        "title": "AMD GAIA memory check implementation and tests",
-        "url": "https://github.com/amd/gaia/pull/11102",
-        "note": "Documents the Windows integrated-GPU calculation, device matching, and regression test coverage."
+        "title": "MiniCPM-o 4.5 playback-aware interruption change",
+        "url": "https://github.com/vllm-project/vllm-omni/pull/12023",
+        "note": "The implementation explains unit-level playback tracking and rollback. The PR reports CPU tests and leaves end-to-end testing to the target deployment."
       },
       {
-        "title": "Hermes Agent 1.1.0 release",
-        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0",
-        "note": "Reviewed the recent plugin SDK and offline testing changes as separate agent runtime developments."
+        "title": "OpenAI Realtime conversations guide",
+        "url": "https://developers.openai.com/api/docs/guides/realtime-conversations#interruption-and-truncation",
+        "note": "Documents the client-managed playback cutoff for WebSocket connections and server-managed playback for WebRTC and SIP."
+      },
+      {
+        "title": "Qwen Code v0.32.0 (December 26)",
+        "url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.32.0",
+        "note": "Reviewed related agent-runtime changes, including the Harness drain setting and a change to skill execution paths."
       }
     ],
-    "reviewSummary": "Reviewed the December 25 GAIA release candidate, its model-load check, and the recent Hermes release. This adds an accelerator-memory admission test to earlier context and run-budget guidance. The documented change is scoped to a particular setup path. Memory accounting and admission thresholds should be measured on each deployment environment.",
-    "reviewed": "2026-12-26",
-    "updated": "2026-12-26"
+    "reviewSummary": "Reviewed the December 26 vLLM-Omni release candidate and Qwen Code release, plus the documented OpenAI Realtime interruption flow. Playback-aware interruption adds guidance beyond the earlier live-steering and accelerator-memory briefings. The new release documents one model integration. Validate interruption behavior with your own transport and playback stack.",
+    "reviewed": "2026-12-27",
+    "updated": "2026-12-27"
   },
-  "featuredSystemId": "resumable-data-export",
+  "featuredSystemId": "live-event-captioning",
   "trendHistory": [
+    {
+      "title": "Check available accelerator memory before loading a local agent model",
+      "intro": "The December 25 AMD GAIA release candidate documents a setup fix that accounts for memory already used by other programs on a Windows integrated GPU. A model that fits nominal hardware capacity can still fail when the available graphics memory is smaller. Check the intended accelerator’s current memory budget before starting a load.",
+      "points": [
+        {
+          "title": "Measure the capacity the target device can use",
+          "text": "Identify the device and query its current memory use. Separate dedicated and shared memory where the runtime reports both. A shared graphics budget can be smaller than total free system RAM. If device telemetry is missing or incomparable, surface the uncertainty and follow a conservative admission policy."
+        },
+        {
+          "title": "Budget for a usable session",
+          "text": "Estimate model weights, runtime buffers, and memory needed for the configured context and concurrency. Compare the estimate plus a margin with current availability. If it will not fit, show which resources are constrained and offer a smaller supported configuration when one is available. A successful preflight is a point-in-time estimate, so handle allocation failure and clean up partial loads."
+        },
+        {
+          "title": "Test under changing device load",
+          "text": "Use telemetry fixtures for adequate memory, high use by another process, and a missing device reading. Verify a planned load is deferred when it exceeds the budget and that the reason is visible. Also test a change in availability between preflight and allocation. Collect actual peak usage to refine the estimate on the hardware you deploy."
+        }
+      ],
+      "sourceTitle": "AMD GAIA · v0.28.2-rc20 release",
+      "sourceUrl": "https://github.com/amd/gaia/releases/tag/v0.28.2-rc20",
+      "readingTitle": "AMD GAIA · Graphics memory check before model load",
+      "readingUrl": "https://github.com/amd/gaia/pull/11102",
+      "readingSummary": "Explains why the previous estimate missed graphics memory held by other programs and which setup path the check covers.",
+      "sources": [
+        {
+          "title": "AMD GAIA v0.28.2-rc20 (December 25)",
+          "url": "https://github.com/amd/gaia/releases/tag/v0.28.2-rc20",
+          "note": "The release candidate documents refusing a load that exceeds available graphics memory."
+        },
+        {
+          "title": "AMD GAIA memory check implementation and tests",
+          "url": "https://github.com/amd/gaia/pull/11102",
+          "note": "Documents the Windows integrated-GPU calculation, device matching, and regression test coverage."
+        },
+        {
+          "title": "Hermes Agent 1.1.0 release",
+          "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0",
+          "note": "Reviewed the recent plugin SDK and offline testing changes as separate agent runtime developments."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 25 GAIA release candidate, its model-load check, and the recent Hermes release. This adds an accelerator-memory admission test to earlier context and run-budget guidance. The documented change is scoped to a particular setup path. Memory accounting and admission thresholds should be measured on each deployment environment.",
+      "reviewed": "2026-12-26",
+      "updated": "2026-12-26"
+    },
     {
       "title": "Make live agent corrections durable and visible",
       "intro": "The December 24 OpenAI Agents SDK release adds opt-in live input for a running agent. A follow-up can wait for the current request to finish. A correction can interrupt a model request the runtime can safely repeat, or wait for a later step. Applications need to show when the new input has actually reached the run.",
