@@ -3,38 +3,40 @@
     {
       "id": "two-pointers",
       "title": "Two pointers",
-      "subtitle": "Shrink the search space with every move.",
-      "summary": "Use two positions to inspect a sequence from opposite ends or around a fixed value. A sorted order often tells you which side to move.",
+      "subtitle": "Use two positions to eliminate pairs or rewrite a list in one pass.",
+      "summary": "A pointer marks an index. Opposite-end pointers can eliminate whole sets of pairs. Same-direction read and write pointers can keep a list in order while changing it in place.",
       "principles": [
-        "Start at opposite ends when the data is sorted or symmetric.",
-        "Use the comparison to discard a whole range of candidates.",
-        "Move one pointer at a time and state why the move is safe."
+        "State what each pointer means and what must stay true after a move.",
+        "For a sorted pair search, compare the current sum with the target. Discard an endpoint only after showing it cannot be in a solution among the remaining values.",
+        "For an in-place scan, keep the read pointer on the next input and the write pointer on the next output slot. Do not overwrite unread positions.",
+        "Stop a pair search when the indices meet. A pair always uses two different indices."
       ],
       "conceptFrames": {
         "items": [
-          2,
-          7,
-          11,
-          15
+          1,
+          3,
+          6,
+          8,
+          12
         ],
         "frames": [
           {
             "left": 0,
+            "right": 4,
+            "state": "1 + 12 = 13, above target 11",
+            "caption": "Even 1, the smallest remaining value, makes 12 too large. Move R from index 4 to 3."
+          },
+          {
+            "left": 0,
             "right": 3,
-            "caption": "Start with the widest pair. Their sum is 17, which is too large.",
-            "state": "sum > target → move the right pointer"
+            "state": "1 + 8 = 9, below target 11",
+            "caption": "Even 8, the largest remaining value, cannot make 11 with 1. Move L from index 0 to 1."
           },
           {
-            "left": 0,
-            "right": 2,
-            "caption": "The sum is 13. It is still too large, so move right inward again.",
-            "state": "sum > target → move the right pointer"
-          },
-          {
-            "left": 0,
-            "right": 1,
-            "caption": "The sum is 9. The target pair is found.",
-            "state": "2 + 7 = 9 ✓"
+            "left": 1,
+            "right": 3,
+            "state": "3 + 8 = 11. Positions: [2, 4]",
+            "caption": "Indices 1 and 3 give the target. This problem reports positions counted from one, so add one to each index."
           }
         ]
       },
@@ -45,46 +47,111 @@
           "number": 167,
           "url": "https://leetcode.com/problems/two-sum-ii-input-array-is-sorted/",
           "prompt": "Find two numbers in a sorted array that add to the target.",
-          "why": "When the sum is too large, moving the right pointer left is the only move that can lower it. When too small, move left rightward.",
+          "why": "Sorted order gives a bound for every partner of an endpoint. If the current sum is too small, rule out the left endpoint. If it is too large, rule out the right endpoint.",
           "visual": {
             "items": [
-              2,
-              7,
-              11,
-              15
+              1,
+              3,
+              6,
+              8,
+              12
             ],
             "frames": [
               {
                 "left": 0,
+                "right": 4,
+                "state": "1 + 12 = 13, above target 11",
+                "caption": "Even 1, the smallest remaining value, makes 12 too large. Move R from index 4 to 3."
+              },
+              {
+                "left": 0,
                 "right": 3,
-                "caption": "2 + 15 = 17. Too large; move right left.",
-                "state": "17 > 9"
+                "state": "1 + 8 = 9, below target 11",
+                "caption": "Even 8, the largest remaining value, cannot make 11 with 1. Move L from index 0 to 1."
               },
               {
-                "left": 0,
-                "right": 2,
-                "caption": "2 + 11 = 13. Still too large; keep moving right left.",
-                "state": "13 > 9"
-              },
-              {
-                "left": 0,
-                "right": 1,
-                "caption": "2 + 7 = 9. Return the 1-indexed positions.",
-                "state": "answer = [1, 2]"
+                "left": 1,
+                "right": 3,
+                "state": "3 + 8 = 11. Positions: [2, 4]",
+                "caption": "Indices 1 and 3 give the target. This problem reports positions counted from one, so add one to each index."
               }
             ]
           },
           "walkthrough": {
-            "input": "numbers = [2, 7, 11, 15], target = 9",
-            "output": "[1, 2] (the problem counts positions from 1)",
+            "input": "numbers = [1, 3, 6, 8, 12], target = 11",
+            "output": "[2, 4], with positions counted from 1.",
             "steps": [
-              "Start at Python indices 0 and 3. Their values sum to 17, so move the right pointer left.",
-              "At indices 0 and 2 the sum is 13. Move the right pointer left again.",
-              "Now 2 + 7 = 9. Convert indices 0 and 1 to the requested positions 1 and 2."
+              "Start at indices 0 and 4. The smallest value plus 12 is already too large: 1 + 12 = 13. Move R to 3.",
+              "The new sum is 1 + 8 = 9. The largest remaining partner is too small for 1, so move L to 1.",
+              "Now 3 + 8 = 11. Add one to both indices to return [2, 4].",
+              "Quick check. Can two 4s make 8? Yes, if they are at different indices. [4, 4] returns positions [1, 2]."
             ],
-            "whyItWorks": "Each move discards an endpoint that cannot form the target with any remaining value.",
-            "cost": "O(n) time because either pointer moves at most n positions in total. O(1) extra space.",
-            "pitfall": "Use the sort order already provided and return 1-based positions."
+            "whyItWorks": "Any partner farther toward the left is no greater than the current right value. Any partner farther toward the right is no smaller than the current left value. Those bounds justify each discard.",
+            "cost": "There are at most n − 1 pointer moves, so the runtime is O(n). The scan keeps only two indices and a sum, so extra space is O(1).",
+            "pitfall": "Use the provided sorted order and require L < R. Return positions starting from 1 even though Python indices start from 0."
+          }
+        },
+        {
+          "title": "Move Zeroes",
+          "difficulty": "Easy",
+          "number": 283,
+          "url": "https://leetcode.com/problems/move-zeroes/",
+          "prompt": "Move zeroes to the back in place while keeping nonzero values in their original order.",
+          "why": "Use a read index to visit each value and a write index for the next slot in the nonzero prefix. A nonzero value can swap into that slot without disturbing any unread value.",
+          "visual": {
+            "items": [
+              "slot 0",
+              "slot 1",
+              "slot 2",
+              "slot 3",
+              "slot 4"
+            ],
+            "frames": [
+              {
+                "left": 0,
+                "right": 0,
+                "state": "[0, 4, 0, −2, 4]",
+                "caption": "Here L is the write index and R is the read index. R sees zero at index 0; advance just R."
+              },
+              {
+                "left": 0,
+                "right": 1,
+                "state": "After swap: [4, 0, 0, −2, 4]",
+                "caption": "R sees 4 at index 1. Swap it into L at index 0, then advance both pointers."
+              },
+              {
+                "left": 1,
+                "right": 2,
+                "state": "[4, 0, 0, −2, 4]",
+                "caption": "R sees zero at index 2. L stays at the next write slot, index 1."
+              },
+              {
+                "left": 1,
+                "right": 3,
+                "state": "After swap: [4, −2, 0, 0, 4]",
+                "caption": "R sees −2. Swap it into index 1 and advance both pointers. A negative number is still nonzero."
+              },
+              {
+                "left": 2,
+                "right": 4,
+                "state": "After swap: [4, −2, 4, 0, 0]",
+                "caption": "Move the last 4 into index 2. The read index now advances past the list, ending the scan."
+              }
+            ]
+          },
+          "walkthrough": {
+            "input": "nums = [0, 4, 0, -2, 4]. Change the original list.",
+            "output": "nums becomes [4, -2, 4, 0, 0].",
+            "steps": [
+              "Start read and write at index 0. Read sees zero, so leave write at 0 and advance read to 1.",
+              "Read sees 4. Swap indices 1 and 0, getting [4, 0, 0, -2, 4]. Advance both pointers.",
+              "Skip zero at index 2. Next swap the -2 at index 3 into write index 1, getting [4, -2, 0, 0, 4].",
+              "Swap the last 4 into write index 2. The nonzero values are now in their original order, with both zeroes at the end.",
+              "Quick check. What happens on [5, 6]? Read and write advance together, so both values are already in their correct slots. You can skip a swap when both indices are the same."
+            ],
+            "whyItWorks": "Before each read, the part before write contains the nonzero values already seen in order. From write to just before read there are only zeroes. A swap moves the next nonzero value into the next finalized slot and puts a zero at the read position. Everything after read remains untouched.",
+            "cost": "Read visits n positions and each visit does at most one swap. Time is O(n). The two indices use O(1) extra space.",
+            "pitfall": "Advance write only when you find a nonzero. If you advance it on zeroes too, the zeroes stay mixed with the other values."
           }
         },
         {
@@ -96,48 +163,52 @@
           "why": "The shorter wall limits the water height. Moving the taller wall inward only reduces width without improving the limiting height, so move the shorter wall.",
           "visual": {
             "items": [
-              1,
-              8,
-              6,
               2,
               5,
+              1,
               4,
-              8,
-              3,
-              7
+              3
             ],
             "frames": [
               {
                 "left": 0,
-                "right": 8,
-                "caption": "Area = min(1, 7) × 8 = 8. The left wall is shorter, so advance the left pointer one position to the right.",
-                "state": "best = 8"
+                "right": 4,
+                "state": "Width 4 × height 2 = 8. Best: 8",
+                "caption": "The left wall is shorter. Moving the right wall would make the width smaller without raising the height above 2."
               },
               {
                 "left": 1,
-                "right": 8,
-                "caption": "Area = min(8, 7) × 7 = 49. The right wall is shorter, so move the right pointer one position to the left.",
-                "state": "best = 49"
+                "right": 4,
+                "state": "Width 3 × height 3 = 9. Best: 9",
+                "caption": "The right wall is now shorter, so move R one index to the left."
               },
               {
                 "left": 1,
-                "right": 7,
-                "caption": "Area = min(8, 3) × 6 = 18. Width shrinks; the best remains 49.",
-                "state": "best = 49"
+                "right": 3,
+                "state": "Width 2 × height 4 = 8. Best: 9",
+                "caption": "The right wall is shorter again. Move R one index left."
+              },
+              {
+                "left": 1,
+                "right": 2,
+                "state": "Width 1 × height 1 = 1. Best: 9",
+                "caption": "The next move brings R to L. Return the best area, from indices 1 and 4."
               }
             ]
           },
           "walkthrough": {
-            "input": "heights = [1, 8, 6, 2, 5, 4, 8, 3, 7]",
-            "output": "49",
+            "input": "heights = [2, 5, 1, 4, 3]",
+            "output": "9, from walls at indices 1 and 4.",
             "steps": [
-              "At the ends, the width is 8 and the shorter wall has height 1. The area is 8 × 1 = 8.",
-              "Move past height 1. Now the walls at indices 1 and 8 have width 7 and shorter height 7. Record area 49.",
-              "Move the right pointer this time because height 7 is shorter. Keep computing areas and stop when the pointers meet. The best stays 49."
+              "For each pair, width is R − L and usable height is the smaller wall. Start at indices 0 and 4, with area 4 × 2 = 8.",
+              "Move L past height 2, the shorter wall. At indices 1 and 4 the area is 3 × 3 = 9. Save the new best.",
+              "Move R past height 3. At indices 1 and 3 the area is 2 × 4 = 8, so keep 9.",
+              "Move R past height 4. At indices 1 and 2 the area is 1 × 1 = 1. The next move brings the pointers together.",
+              "Quick check. If both walls have height 5, which can move? Either one. Holding either wall fixes the height limit at 5, and all closer pairs containing it have less width."
             ],
-            "whyItWorks": "Keeping the shorter wall and moving the other inward cannot improve the current area because width decreases and the height is still capped by that shorter wall.",
-            "cost": "O(n) time and O(1) extra space.",
-            "pitfall": "Use the smaller wall height and the distance between indices. Sorting the input would change those distances."
+            "whyItWorks": "If you keep the shorter wall and pair it with an inner wall, the width is smaller and the height can be at most the original shorter height. You already evaluated its best possible area among remaining positions, so you can discard it.",
+            "cost": "You check at most n − 1 pairs, so time is O(n). You need two indices and a best area, so extra space is O(1).",
+            "pitfall": "The width comes from the original spacing. Sorting the wall heights changes the problem. The smaller wall sets the usable height because water above it spills."
           }
         },
         {
@@ -161,29 +232,50 @@
                 "pivot": 0,
                 "left": 1,
                 "right": 5,
-                "caption": "Fix −4. The sum is −3, so move left to increase it.",
-                "state": "−4 + −1 + 2 = −3"
+                "state": "−4 + (−1) + 2 = −3",
+                "caption": "Fix the first value at −4. The sum is too small, so move L to the next index."
               },
               {
                 "pivot": 0,
                 "left": 2,
                 "right": 5,
-                "caption": "The sum is still negative. Move left past the duplicate −1.",
-                "state": "−4 + −1 + 2 = −3"
+                "state": "−4 + (−1) + 2 = −3",
+                "caption": "The second −1 gives the same sum, so move L again."
+              },
+              {
+                "pivot": 0,
+                "left": 3,
+                "right": 5,
+                "state": "−4 + 0 + 2 = −2",
+                "caption": "The sum is still too small. Advance L one more time."
+              },
+              {
+                "pivot": 0,
+                "left": 4,
+                "right": 5,
+                "state": "−4 + 1 + 2 = −1",
+                "caption": "Even the largest possible pair in this suffix is too small. This pivot is done when L reaches R."
               },
               {
                 "pivot": 1,
                 "left": 2,
                 "right": 5,
-                "caption": "Fix −1. The triplet [−1, −1, 2] sums to zero.",
-                "state": "−1 + −1 + 2 = 0 ✓"
+                "state": "Match: [−1, −1, 2]",
+                "caption": "Use the first −1 as the fixed value. The next −1 is at a different index and makes a valid triplet. Move both pointers inward."
               },
               {
                 "pivot": 1,
                 "left": 3,
                 "right": 4,
-                "caption": "Move both pointers inward after the first match. The second match uses 0 and 1. Both triplets are distinct.",
-                "state": "−1 + 0 + 1 = 0 ✓"
+                "state": "Match: [−1, 0, 1]",
+                "caption": "This sum is also zero. After moving both ends, they cross. Skip the second −1 as a pivot because it would repeat results."
+              },
+              {
+                "pivot": 3,
+                "left": 4,
+                "right": 5,
+                "state": "0 + 1 + 2 = 3. Result: 2 triplets",
+                "caption": "For the pivot 0, the sum is positive. Move R left to meet L. There are no more pivots with two later values."
               }
             ]
           },
@@ -191,41 +283,52 @@
             "input": "nums = [-1, 0, 1, 2, -1, -4]",
             "output": "[[-1, -1, 2], [-1, 0, 1]]",
             "steps": [
-              "Sort to [-4, -1, -1, 0, 1, 2]. Fix -4 and search the suffix for a pair totaling 4. Even the two largest values sum to 3, so there is no match.",
-              "Fix the first -1. The next -1 and last 2 sum to 1, giving [-1, -1, 2]. Move both pointers inward.",
-              "The values 0 and 1 also sum to 1. Record [-1, 0, 1]. Skip the next fixed -1 because it would repeat work."
+              "Sort to [-4, -1, -1, 0, 1, 2]. Fix -4 as the first value. With R on 2, advancing L tries -1, -1, 0, and 1. All four sums are negative, so this pivot gives no match.",
+              "Fix the first -1. The next -1 and last 2 give [-1, -1, 2]. After recording it, move both pointers inward.",
+              "The pair 0 and 1 gives [-1, 0, 1]. Move both pointers again. They cross, ending the search for this pivot. Skip the second -1 as a pivot so it cannot repeat a triplet.",
+              "Fix 0. The only pair is 1 and 2, which gives 3, so move R left. It meets L and the search is finished.",
+              "Quick check. What comes back for [0, 0, 0, 0]? One [0, 0, 0] triplet. There are four positions, but the problem asks for distinct triples of values."
             ],
-            "whyItWorks": "Fixing one value reduces the task to finding all pairs with a known sum in a sorted suffix.",
-            "cost": "O(n²) time. The pointer scan uses O(1) extra space beyond results, plus any memory used by the sort.",
+            "whyItWorks": "Fixing one value gives a sorted pair search with a target equal to the negative of that value. After a match, another occurrence of the same left or right value can only produce the same result with its required partner value. Skip those repeats for the same role.",
+            "cost": "At most n pivots each scan up to n positions, so the time is O(n²), including the initial sort. The scan needs O(1) working memory beyond results and whatever memory the sort uses.",
             "pitfall": "Skip duplicate values at the same role after a match. Equal values can still be valid at two different positions."
           }
         }
       ],
       "lesson": {
-        "intuition": "A pointer here is just a number that tells you which position to look at. Imagine a sorted row of cards. To make a target sum, start with the first and last card. If the sum is too big, the last card cannot pair with any card still in the row because the first card is already the smallest. Cross off the last card and try again.",
+        "intuition": "Take the sorted list [1, 3, 6, 8, 12] and look for two values that add to 11. Two markers show the smallest and largest values still in play. A comparison tells you when one of those values has no possible partner. You can remove it without checking every pair that contains it.",
         "terms": [
           {
             "term": "Index",
-            "definition": "A position in the list. Python starts counting at zero."
+            "definition": "A position in a list. Python counts indices from 0."
           },
           {
-            "term": "Sorted order",
-            "definition": "Reading left to right, values stay the same or increase."
+            "term": "Pointer",
+            "definition": "Here, a variable that stores an index. L and R mark the two current positions."
+          },
+          {
+            "term": "Nondecreasing order",
+            "definition": "Each value is at least as large as the one before it. Equal values can appear."
           },
           {
             "term": "Candidate range",
-            "definition": "The part of the list that still might contain the answer."
+            "definition": "The part of the list between the pointers, including both ends. Any pair you have yet to rule out is in this range."
+          },
+          {
+            "term": "In place",
+            "definition": "Update the original list using a small, fixed amount of working memory. The Move Zeroes example uses a read pointer and a write pointer for this."
           }
         ],
         "steps": [
-          "Put one pointer at each end of the sorted list.",
-          "Add the values at the pointers. If the sum matches, return those positions.",
-          "If the sum is too small, move the left pointer one step right. If it is too large, move the right pointer one step left.",
-          "Stop when the two pointers meet. A pair must use two different positions."
+          "Start at indices 0 and 4. The pair 1 + 12 = 13 is too large. Every possible partner for 12 is at least 1, so discard 12 by moving R to index 3.",
+          "Now 1 + 8 = 9 is too small. Every remaining partner for 1 is at most 8, so discard 1 by moving L to index 1.",
+          "Now 3 + 8 = 11. The Python indices are 1 and 3. If the question asks for positions starting at 1, return [2, 4].",
+          "If the pointers meet before a match, no pair remains. Each step shrinks the candidate range by one, so a list of n values takes O(n) time. The indices and current sum take O(1) working space.",
+          "For a different job, the two pointers can travel in the same direction. A read pointer examines each new value, and a write pointer tells you where the next kept value belongs. Try Move Zeroes for this variation."
         ],
         "check": {
-          "question": "With [2, 7, 11, 15] and target 13, which pointer moves first?",
-          "answer": "Move the right pointer left. Even the smallest available value, 2, makes 15 too large. The next pair is 2 + 11 = 13."
+          "question": "In [2, 4, 7, 10] with target 11, which index can you rule out first? What do you do on the next step?",
+          "answer": "2 + 10 = 12, so index 3 can be ruled out. With R now at index 2, 2 + 7 = 9. Rule out index 0 by moving L to index 1. That gives 4 + 7 = 11."
         }
       }
     },
@@ -9405,5 +9508,5 @@
       }
     }
   ],
-  "featuredTopicId": "tree-dynamic-programming"
+  "featuredTopicId": "two-pointers"
 }

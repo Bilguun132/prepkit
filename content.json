@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-28T08:00:35+08:00",
+  "lastUpdated": "2026-12-29T07:59:41+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -9218,6 +9218,184 @@
         ],
         "verify": "Load-test one hot auction while holding its lock across the deadline and running two close workers. Drop a successful bid response and retry it after close. Confirm increasing committed prices, one stable winner, the original receipt on retry, and convergence of the live view after a dropped update."
       }
+    },
+    "pull-request-merge-queue": {
+      "intro": "Run checks on speculative Git commits and publish only a passing queue prefix. Use the actual branch reference as the authority for what merged.",
+      "sections": [
+        {
+          "title": "Scope and queue contract",
+          "body": "Queue an approved immutable pull request revision, show position and check status, and allow withdrawal before publication is authorized. Use FIFO within each protected target branch, with failed or withdrawn entries removed. A source edit must be explicitly queued as a new approved revision. Policy updates and withdrawals are serialized with the publication decision. Once the queue records a publication intent, the UI shows publishing while the service settles that write. Force pushes, deployments, and reviewer assignment are out of scope."
+        },
+        {
+          "title": "Build and test a prefix",
+          "body": "Suppose main is M with queued changes A and B. Build candidate C1 by applying A to M and C2 by applying B to C1. Keep candidate commits reachable through temporary refs. Run required snapshots of CI in parallel on C1 and C2, with a bounded window per branch. Results identify the exact commit, queue generation, policy version, check identity, and run attempt. Record candidate metadata and dispatch outbox in PostgreSQL. Use SQS to deliver test jobs and tolerate duplicate delivery with a durable job claim. CI workers can read candidate commits but cannot advance the protected branch."
+        },
+        {
+          "title": "Invalidate stale work",
+          "body": "If A fails, remove A and form a new generation for the affected suffix. B now needs a new candidate directly on M, even if C2 passed. The same invalidation applies to a conflict or a withdrawal in that prefix. Use generation and attempt identifiers when applying results and ignore late callbacks from superseded work. Cancel jobs when practical to recover capacity. A target head mismatch also invalidates candidates based on the old head. Limit lookahead and track wasted build minutes so removing the front of the queue does not consume the whole CI pool."
+        },
+        {
+          "title": "Publish a tested commit",
+          "body": "Under the branch queue lock, recheck the eligible consecutive entries, required checks and policy version, then persist an intent with expected old head and the exact passing candidate as desired head. Allow only one unresolved publication intent per branch. The Git writer verifies fast-forward ancestry and conditionally advances the branch to that exact commit if the current head still matches the expected one. After success, record which entries merged. Keep a later candidate when its exact parent chain, remaining revisions, and checks still match the new head. If the Git request times out or the writer crashes, read the actual branch head and reconcile before moving the queue. If the desired commit is already the head, complete the database record. If the head is still the expected value, retry the same intent. On a definite head mismatch, invalidate and rebuild. Reject direct writes to the protected branch so unrelated publishers cannot race the queue."
+        },
+        {
+          "title": "Verify that CI tested what landed",
+          "body": "Use two pull requests that pass separately but fail in combination, then verify the service does not publish the failed combined commit. Remove the first entry while the second is building and inject its old success callback. Drop responses before and after the conditional Git update, restart the coordinator, and verify that PostgreSQL reconciles with the branch. Measure median queue time and discarded CI minutes under load to size speculative concurrency."
+        }
+      ],
+      "board": [
+        {
+          "title": "Queue a revision and test candidates",
+          "steps": [
+            {
+              "name": "Maintainer",
+              "detail": "Queues an approved pull request revision."
+            },
+            {
+              "name": "Queue database",
+              "detail": "Records the revision, branch position, and current policy.",
+              "stackIds": [
+                "queue-db"
+              ]
+            },
+            {
+              "name": "Candidate builder",
+              "detail": "Creates C1 from main plus A, and C2 from C1 plus B.",
+              "stackIds": [
+                "git-refs"
+              ]
+            },
+            {
+              "name": "CI workers",
+              "detail": "Run checks on the exact candidate commits.",
+              "stackIds": [
+                "ci-jobs"
+              ]
+            },
+            {
+              "name": "Result recorder",
+              "detail": "Applies check results only to the matching candidate and attempt.",
+              "stackIds": [
+                "queue-db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Publish a passing prefix",
+          "steps": [
+            {
+              "name": "Queue coordinator",
+              "detail": "Checks the consecutive passing entries and records one publication intent.",
+              "stackIds": [
+                "queue-db"
+              ]
+            },
+            {
+              "name": "Git branch writer",
+              "detail": "Advances main to the tested commit only if its current head matches.",
+              "stackIds": [
+                "git-refs"
+              ]
+            },
+            {
+              "name": "Queue database",
+              "detail": "Marks the covered revisions merged after observing the branch update.",
+              "stackIds": [
+                "queue-db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover or rebuild",
+          "steps": [
+            {
+              "name": "Reconciler",
+              "detail": "Reads the current branch head if a publishing attempt times out.",
+              "stackIds": [
+                "git-refs"
+              ]
+            },
+            {
+              "name": "Queue coordinator",
+              "detail": "Completes or retries the intent. On a head mismatch, invalidates old candidates.",
+              "stackIds": [
+                "queue-db"
+              ]
+            },
+            {
+              "name": "Candidate builder",
+              "detail": "Rebuilds the affected suffix from the current head when needed.",
+              "stackIds": [
+                "git-refs"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "queue-db",
+          "name": "PostgreSQL",
+          "role": "Queue order, test outcomes, and publication intents.",
+          "reason": "Use a branch row lock and transactions for queue transitions, and a durable outbox for test dispatch.",
+          "tradeoff": "Keep the branch transaction short. PostgreSQL records the intent, while the actual Git ref determines what is published.",
+          "highlight": true
+        },
+        {
+          "id": "git-refs",
+          "name": "Git refs and conditional update-ref",
+          "role": "Stores candidate commits and the authoritative target branch.",
+          "reason": "Update the ref with an expected old object ID to prevent a stale publisher from overwriting a newer head. Publish the exact tested commit after verifying fast-forward ancestry.",
+          "tradeoff": "A head mismatch requires reconciliation or a rebuild. Temporary refs need cleanup after candidates are superseded.",
+          "highlight": true
+        },
+        {
+          "id": "ci-jobs",
+          "name": "Amazon SQS Standard",
+          "role": "Dispatches checks to a bounded pool of CI workers.",
+          "reason": "Buffers test work across branches while the application independently tracks branch order.",
+          "tradeoff": "Deliveries can repeat or arrive out of order. Claims and callbacks must match the durable candidate and attempt.",
+          "highlight": false
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Queue an approved pull request revision, show its progress, and let maintainers withdraw it before publication is authorized. Preserve FIFO among eligible revisions on one target branch.",
+        "constraints": "Every commit published to the protected branch must have passed the required checks for that precise combined revision. Checks take minutes, so avoid fully serial testing. Force pushes are disabled.",
+        "outOfScope": "Review assignment, production deployments, and resolving merge conflicts automatically.",
+        "entities": "Target branch, immutable pull request revision, queue position, candidate Git commit and generation, policy version, check result, and publication intent.",
+        "interfaces": [
+          {
+            "call": "POST /repos/{repo}/branches/{branch}/merge-queue",
+            "purpose": "Enqueue an approved revision and return its entry ID."
+          },
+          {
+            "call": "GET /merge-queue/entries/{id}",
+            "purpose": "Read current position, check progress, and any failure or publication result."
+          },
+          {
+            "call": "DELETE /merge-queue/entries/{id}",
+            "purpose": "Withdraw a revision before its publication intent is issued."
+          },
+          {
+            "call": "POST /ci/results",
+            "purpose": "Record a trusted check result for an exact candidate and run attempt."
+          }
+        ],
+        "baseline": "Build a chain of candidates from the current branch head and run checks on more than one candidate at a time. Once the head of the queue passes, publish its exact candidate using a conditional branch update. Mark entries merged only after observing that commit on the branch.",
+        "deepDives": [
+          {
+            "question": "Why can a passing result become stale?",
+            "response": "If C2 contains A and B, a check of C2 cannot authorize B on its own after A is dropped. When the prefix changes, build fresh candidates and ignore superseded-generation callbacks. Overlapping builds reduce queue delay on success, while a bounded window limits the cost of rebuilds."
+          },
+          {
+            "question": "What if Git advances but the coordinator misses the response?",
+            "response": "Commit the expected and desired heads as a durable intent before writing the ref. While that intent is unresolved, block other publication attempts for the branch. Read the authoritative head after a failure. If it matches the desired head, finish recording the merge; if it still matches the expected old head, retry the same conditional write. If the head differs, reconcile and rebuild stale candidates."
+          }
+        ],
+        "verify": "Run incompatible pull request pairs, withdraw an early entry during later CI, and replay old result callbacks. Kill the writer immediately after a successful ref update. Assert that main advances only to tested commits, retries settle the same intent, and queue status matches Git after recovery."
+      }
     }
   },
   "systems": [
@@ -10050,53 +10228,124 @@
         "Explain how concurrent bids and the close job agree on one final outcome.",
         "Show how retrying after a timeout returns the original decision, then test a burst around the deadline."
       ]
+    },
+    {
+      "id": "pull-request-merge-queue",
+      "title": "Design a pull request merge queue",
+      "topic": "Speculative CI, stale check invalidation, and conditional branch updates",
+      "tag": "Advanced",
+      "scenario": "An engineering team adds approved pull requests to a protected branch’s merge queue. Required checks take minutes, so the service should run useful tests in parallel. A merge is allowed only for the actual combined commit that passed the checks for its place in the queue.",
+      "guide": [
+        "Define the exact pull request revisions and policies the queue entry covers.",
+        "Draw the candidate builds for two consecutive pull requests and how their tests run in parallel.",
+        "Explain what happens to later candidates when an earlier entry fails or is withdrawn.",
+        "Describe how the service recovers after a branch update succeeds but its response is lost."
+      ]
     }
   ],
   "trend": {
-    "title": "Migrate saved routes when an agent’s model ID changes",
-    "intro": "Qwen Code’s December 27 nightly adds in-place model ID edits with reference migration. Model IDs can appear in new-session defaults, subagent defaults, auxiliary models, and fallback lists. An edit that updates the catalog alone can leave those readers pointing at a retired model or silently falling back to a different one.",
+    "title": "Ask before turning an agent task into a schedule",
+    "intro": "Hermes Agent v1.1.2, published December 28, describes a trial that offers to repeat an eligible finished task. The offer is optional and a new chat message dismisses it. Treat deciding that a task could repeat and authorizing a recurring job as two distinct events.",
     "points": [
       {
-        "title": "Map the references that use a route",
-        "text": "List the settings that select a model and decide what uniquely identifies a configured route. The same model name can exist at different endpoints. Resolve the old route against the same configuration scope and distinguish a provider model ID from a display label. Preserve intentional references to a different route with the same model name."
+        "title": "Show what accepting will schedule",
+        "text": "Keep the proposed task as a draft. Show the action, destinations, recurrence, time zone, and first run before the user accepts. Make the draft expire, and let the user dismiss it or keep chatting without creating a job."
       },
       {
-        "title": "Commit the rename and matching references together",
-        "text": "Validate the target route for collisions and build the migration under one settings revision. Update the model entry and all matching saved references in one transaction or an atomic configuration write with a revision precondition. Reject competing changes and recompute the migration against fresh state. If you control your own catalog, an immutable internal route ID can reduce how many references a provider-side rename has to touch."
+        "title": "Bind acceptance to a specific offer",
+        "text": "Create the job only from a dedicated confirmation tied to the offer ID and revision. Record acceptance and job creation together, or use a durable handoff with the same idempotency key. Re-check permissions before future runs and show the enabled schedule in a place where the user can pause or remove it."
       },
       {
-        "title": "Test the readers after reload",
-        "text": "Use a fixture that selects the old route as the default, in the fallback list, and for a subagent. Rename it, restart the runtime, and verify each setting still resolves to the intended endpoint. Include a collision, a competing save, and two routes with the same model ID. Check in-flight sessions separately if they intentionally pin their launch configuration."
+        "title": "Test conversation, retries, and restarts",
+        "text": "Send an ordinary follow-up while the offer is visible and confirm that it creates no job. Double-submit the dedicated action and verify there is only one schedule. Test a stale offer and restart between acceptance and scheduling. If you cap how often a chat sees suggestions, test that limit across reloads and process restarts."
       }
     ],
-    "sourceTitle": "Qwen Code · December 27 nightly",
-    "sourceUrl": "https://github.com/QwenLM/qwen-code/releases/tag/v0.32.0-nightly.20261227.86ebe1c4",
-    "readingTitle": "Qwen Code · Atomic model reference migration",
-    "readingUrl": "https://github.com/QwenLM/qwen-code/pull/22473",
-    "readingSummary": "The change documents route collisions, scope boundaries, ambiguous model IDs, and the saved selectors that are updated together.",
+    "sourceTitle": "Hermes Agent · v1.1.2 release",
+    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2",
+    "readingTitle": "Hermes Agent · Routine-offer acceptance change",
+    "readingUrl": "https://github.com/NousResearch/hermes-agent/pull/176381",
+    "readingSummary": "The change prevents ordinary typed messages from being treated as acceptance of a recurring task offer.",
     "sources": [
       {
-        "title": "Qwen Code v0.32.0 nightly (December 27)",
-        "url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.32.0-nightly.20261227.86ebe1c4",
-        "note": "Lists in-place model ID edits with atomic reference migration as a nightly change."
+        "title": "Hermes Agent v1.1.2",
+        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2",
+        "note": "Announces a trial on a subset of new installs. It does not report adoption or outcome data."
       },
       {
-        "title": "Qwen Code model ID edit and migration implementation",
-        "url": "https://github.com/QwenLM/qwen-code/pull/22473",
-        "note": "Describes optimistic concurrency, preserved ambiguous references, and local reload and collision tests."
+        "title": "Hermes routine-offer implementation",
+        "url": "https://github.com/NousResearch/hermes-agent/pull/176049",
+        "note": "Introduces a separate proposal after a completed task."
       },
       {
-        "title": "SGLang v1.0.1 serving release",
-        "url": "https://github.com/sgl-project/sglang/releases/tag/v1.0.1",
-        "note": "Compared the recent serving and model support changes. This release covers a different layer from migration of saved agent settings."
+        "title": "Hermes explicit acceptance fix",
+        "url": "https://github.com/NousResearch/hermes-agent/pull/176381",
+        "note": "Documents the behavior when the user types a regular message instead of using the offer’s actions."
+      },
+      {
+        "title": "Hermes offer limit across agent reloads",
+        "url": "https://github.com/NousResearch/hermes-agent/pull/176407",
+        "note": "Distinguishes rebuilding an agent inside its gateway from a whole gateway restart."
+      },
+      {
+        "title": "Qwen Code v0.33.1",
+        "url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.33.1",
+        "note": "Confirms stable release of the model reference migration covered in the previous briefing."
+      },
+      {
+        "title": "OpenClaw v2026.12.22",
+        "url": "https://docs.openclaw.ai/releases/2026.12.22",
+        "note": "Reviewed fixes for recovering or resuming agent work after a gateway restart."
       }
     ],
-    "reviewSummary": "Reviewed the December 27 Qwen Code nightly and its model-edit implementation, and compared recent SGLang serving changes. The nightly describes coordinated changes to dependent references, which adds a migration test to earlier guidance on concurrent settings writes. Evidence is specific to the Qwen configuration surfaces covered by the change.",
-    "reviewed": "2026-12-28",
-    "updated": "2026-12-28"
+    "reviewSummary": "Reviewed the December 28 releases of Hermes, Qwen Code, and OpenClaw. The Hermes routine-offer trial adds a practical test for consent before a one-time action becomes recurring. The source describes a limited rollout and specific reload behavior. The suggested acceptance and durability tests are engineering guidance for other schedulers.",
+    "reviewed": "2026-12-29",
+    "updated": "2026-12-29"
   },
-  "featuredSystemId": "timed-auction-marketplace",
+  "featuredSystemId": "pull-request-merge-queue",
   "trendHistory": [
+    {
+      "title": "Migrate saved routes when an agent’s model ID changes",
+      "intro": "Qwen Code’s December 27 nightly adds in-place model ID edits with reference migration. Model IDs can appear in new-session defaults, subagent defaults, auxiliary models, and fallback lists. An edit that updates the catalog alone can leave those readers pointing at a retired model or silently falling back to a different one.",
+      "points": [
+        {
+          "title": "Map the references that use a route",
+          "text": "List the settings that select a model and decide what uniquely identifies a configured route. The same model name can exist at different endpoints. Resolve the old route against the same configuration scope and distinguish a provider model ID from a display label. Preserve intentional references to a different route with the same model name."
+        },
+        {
+          "title": "Commit the rename and matching references together",
+          "text": "Validate the target route for collisions and build the migration under one settings revision. Update the model entry and all matching saved references in one transaction or an atomic configuration write with a revision precondition. Reject competing changes and recompute the migration against fresh state. If you control your own catalog, an immutable internal route ID can reduce how many references a provider-side rename has to touch."
+        },
+        {
+          "title": "Test the readers after reload",
+          "text": "Use a fixture that selects the old route as the default, in the fallback list, and for a subagent. Rename it, restart the runtime, and verify each setting still resolves to the intended endpoint. Include a collision, a competing save, and two routes with the same model ID. Check in-flight sessions separately if they intentionally pin their launch configuration."
+        }
+      ],
+      "sourceTitle": "Qwen Code · December 27 nightly",
+      "sourceUrl": "https://github.com/QwenLM/qwen-code/releases/tag/v0.32.0-nightly.20261227.86ebe1c4",
+      "readingTitle": "Qwen Code · Atomic model reference migration",
+      "readingUrl": "https://github.com/QwenLM/qwen-code/pull/22473",
+      "readingSummary": "The change documents route collisions, scope boundaries, ambiguous model IDs, and the saved selectors that are updated together.",
+      "sources": [
+        {
+          "title": "Qwen Code v0.32.0 nightly (December 27)",
+          "url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.32.0-nightly.20261227.86ebe1c4",
+          "note": "Lists in-place model ID edits with atomic reference migration as a nightly change."
+        },
+        {
+          "title": "Qwen Code model ID edit and migration implementation",
+          "url": "https://github.com/QwenLM/qwen-code/pull/22473",
+          "note": "Describes optimistic concurrency, preserved ambiguous references, and local reload and collision tests."
+        },
+        {
+          "title": "SGLang v1.0.1 serving release",
+          "url": "https://github.com/sgl-project/sglang/releases/tag/v1.0.1",
+          "note": "Compared the recent serving and model support changes. This release covers a different layer from migration of saved agent settings."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 27 Qwen Code nightly and its model-edit implementation, and compared recent SGLang serving changes. The nightly describes coordinated changes to dependent references, which adds a migration test to earlier guidance on concurrent settings writes. Evidence is specific to the Qwen configuration surfaces covered by the change.",
+      "reviewed": "2026-12-28",
+      "updated": "2026-12-28"
+    },
     {
       "title": "Sync voice-agent memory to what the listener actually heard",
       "intro": "The December 26 vLLM-Omni release candidate improves how MiniCPM-o 4.5 handles an interruption. It uses playback progress to remove unheard assistant output from the model’s working context while retaining incoming user media. If your voice agent can generate audio faster than the client can play it, track playback progress explicitly.",
