@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-27T08:07:00+08:00",
+  "lastUpdated": "2026-12-28T08:00:35+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -9031,6 +9031,193 @@
         ],
         "verify": "Use timestamped speech and exercise a burst of reconnects to one popular event. Kill the worker before final commit and again after commit but before fan-out. Check that the player corrects the draft, replays every final sequence once, marks unavailable audio as a gap, and keeps timestamps aligned. Measure draft latency and caption-to-video skew separately."
       }
+    },
+    "timed-auction-marketplace": {
+      "intro": "Have a single authority order bids for each auction and make the deadline part of that decision. Build the live display from accepted commits.",
+      "sections": [
+        {
+          "title": "Scope and deadline",
+          "body": "A seller creates a fixed-end auction for one item, with a starting price and minimum increment. Viewers see the current price, bidders place ascending bids, and the result names the highest accepted bidder or reports no sale. A bid is eligible when the database evaluates it under the auction row lock before ends_at. State that contract up front so clicks and time spent waiting in the network do not imply acceptance. Amounts are integer minor currency units in the auction’s currency."
+        },
+        {
+          "title": "Accept and order a bid",
+          "body": "After authentication, the bid service opens a short PostgreSQL transaction and locks the auction row. Check for an existing receipt keyed by auction, bidder, and request key. Replay the recorded result for the same amount and reject reuse for a different amount. For a new request, sample clock_timestamp() in a separate statement after locking and check the deadline, auction status, and price floor. Persist the bid receipt. On acceptance also update the leader, increment the auction version, and add the new public state to the outbox in that transaction. Return acceptance after commit. Maintain one fenced writable primary for an auction; pause bids and close decisions if clock health or ownership is uncertain."
+        },
+        {
+          "title": "Close safely and recover",
+          "body": "A sweeper finds auctions with an expired deadline using an index on open auctions by end time. A close transaction takes the same auction lock, checks the database time and open status again, and records a single closed result using the current leader, with no sale if no bid was accepted. It increments the version and writes the outbox in the same commit. A delayed sweep delays result publication, while the bid path still enforces the cutoff. Repeated sweeps see the closed result and have no effect. For a connection loss during commit, retry the request key against the primary so an accepted bid remains discoverable after the cutoff."
+        },
+        {
+          "title": "Serve watchers at scale",
+          "body": "Keep the receipt and winner in PostgreSQL. Outbox workers use committed state transitions as refresh signals. For each signal, load the latest auction version from PostgreSQL, update the Redis projection, and send a Pub/Sub notification. A delayed signal can therefore refresh an empty cache after eviction. Use an atomic version check when updating the projection because retries or workers may deliver updates out of order. Each gateway can share one subscription among viewers of an auction. On reconnect, sequence gaps, or cache expiry, refresh the latest version and reject older versions than the client has seen. Periodically check the version to recover a missed notification on a quiet auction. Cache reads scale for popular auctions. The authoritative result endpoint and bid receipts read from the primary."
+        },
+        {
+          "title": "Measure correctness and contention",
+          "body": "Send bids at the same amount and at increasing amounts from many clients just before, at, and after the cutoff, while multiple sweepers attempt to close. Hold the auction lock across the cutoff to verify time is sampled when the bid obtains the lock. Drop an accepted response and retry after close. Drop a projection notification and force out-of-order updates. Assert that prices only increase, accepted bid timestamps precede the cutoff, the result matches the highest committed bid, and stale updates never overwrite a newer version. Record lock wait, deadline rejects, and projection delay separately."
+        }
+      ],
+      "board": [
+        {
+          "title": "Place a bid",
+          "steps": [
+            {
+              "name": "Bidder",
+              "detail": "Submits the amount with a unique request key."
+            },
+            {
+              "name": "Bid API",
+              "detail": "Authenticates the bidder and begins a short transaction.",
+              "stackIds": [
+                "auction-db"
+              ]
+            },
+            {
+              "name": "Auction row",
+              "detail": "Serializes bids and checks the current time and minimum amount.",
+              "stackIds": [
+                "auction-db"
+              ]
+            },
+            {
+              "name": "Receipt and outbox",
+              "detail": "Commit the decision and any new leader together.",
+              "stackIds": [
+                "auction-db"
+              ]
+            },
+            {
+              "name": "Bid API",
+              "detail": "Returns the committed receipt to the bidder.",
+              "stackIds": [
+                "auction-db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Finalize the winner",
+          "steps": [
+            {
+              "name": "Close sweeper",
+              "detail": "Finds due auctions using the end-time index.",
+              "stackIds": [
+                "auction-db"
+              ]
+            },
+            {
+              "name": "Auction row",
+              "detail": "Locks the same row and rechecks deadline and status.",
+              "stackIds": [
+                "auction-db"
+              ]
+            },
+            {
+              "name": "Result and outbox",
+              "detail": "Commit the winning bid or no sale and emit the new version.",
+              "stackIds": [
+                "auction-db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Update the live auction view",
+          "steps": [
+            {
+              "name": "Outbox worker",
+              "detail": "Reads committed updates and applies them by auction version.",
+              "stackIds": [
+                "auction-db",
+                "live-view"
+              ]
+            },
+            {
+              "name": "Redis snapshot and channel",
+              "detail": "Stores only newer views and signals interested gateways.",
+              "stackIds": [
+                "live-view"
+              ]
+            },
+            {
+              "name": "Viewer gateway",
+              "detail": "Pushes updates and refreshes a stale or missing view.",
+              "stackIds": [
+                "live-view",
+                "view-stream"
+              ]
+            },
+            {
+              "name": "Auction page",
+              "detail": "Shows the latest version and reloads on reconnect.",
+              "stackIds": [
+                "view-stream"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "auction-db",
+          "name": "PostgreSQL",
+          "role": "Authoritative auction rows, bid receipts, and transactional outbox.",
+          "reason": "A row lock orders mutations for one auction. The transaction publishes a single state change together with its receipt and outbox record.",
+          "tradeoff": "A popular auction still has one serial write path. Keep transactions short, limit concurrent bids, and scale unrelated auctions separately.",
+          "highlight": true
+        },
+        {
+          "id": "live-view",
+          "name": "Redis cache and Pub/Sub",
+          "role": "Disposable watcher snapshots and update signals.",
+          "reason": "A short Lua script can atomically set the snapshot only when the incoming version is newer. An event channel lets each gateway share updates across many watchers.",
+          "tradeoff": "Pub/Sub messages can be lost. Gateways recover from a versioned snapshot, and the projector rebuilds from committed database state.",
+          "highlight": true
+        },
+        {
+          "id": "view-stream",
+          "name": "Server-Sent Events",
+          "role": "Browser subscriptions for price and result updates.",
+          "reason": "One-way HTTP fits viewers who receive many updates while submitting bids through separate POSTs.",
+          "tradeoff": "Long-lived connections require bounded buffers and reconnection. Reconnecting viewers fetch the latest view since they do not need every intermediate price.",
+          "highlight": false
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Create a fixed-end auction, place a bid, watch the price, and read the winner after close. Agree that eligibility is checked against the database clock after the bid takes the lock.",
+        "constraints": "Each item has at most one winner and prices strictly increase. The busiest auction may have 100,000 viewers and a much smaller burst of concurrent bidders. Accept bids only when the authoritative time check is before the deadline.",
+        "outOfScope": "Proxy bidding, deadline extensions, payment collection, and fraud detection.",
+        "entities": "Auction with deadline, minimum increment, leader, status and version; bid receipt keyed by bidder and request key; finalized result; outbox entry; derived viewer snapshot.",
+        "interfaces": [
+          {
+            "call": "POST /auctions",
+            "purpose": "Create a fixed-end auction with a starting price and minimum increment."
+          },
+          {
+            "call": "POST /auctions/{id}/bids",
+            "purpose": "Submit an amount and request key. Return the stored decision on retry."
+          },
+          {
+            "call": "GET /auctions/{id}/live",
+            "purpose": "Send the latest viewer snapshot and subsequent price or close updates."
+          },
+          {
+            "call": "GET /auctions/{id}/result",
+            "purpose": "Read the authoritative close result, or indicate that finalization is pending."
+          }
+        ],
+        "baseline": "The bid API locks the auction row, replays any receipt for that request, then checks deadline and price for a new bid. An accepted bid changes the leader and writes an outbox event in the same commit. The close worker uses the same lock to save the winner. Gateways serve viewers from a versioned projection of these commits.",
+        "deepDives": [
+          {
+            "question": "What if a bid and the close worker race?",
+            "response": "Both lock the same auction row. The bid reads the database wall clock after taking the lock and must pass a strict before-deadline check. A move that passed the check before the cutoff can commit slightly after it because the close worker waits for the lock. In return for an unambiguous winner, bids queued behind contention can miss the cutoff."
+          },
+          {
+            "question": "What if the database commits but the bidder or watchers miss the update?",
+            "response": "The bidder retries with the same key and gets the stored decision, even after close. The price projection is versioned and driven by the committed outbox, so an old delivery cannot overwrite a new one. A dropped live message is recovered with a snapshot read. This keeps the bid transaction short while making the display eventually consistent."
+          }
+        ],
+        "verify": "Load-test one hot auction while holding its lock across the deadline and running two close workers. Drop a successful bid response and retry it after close. Confirm increasing committed prices, one stable winner, the original receipt on retry, and convergence of the live view after a dropped update."
+      }
     }
   },
   "systems": [
@@ -9850,58 +10037,114 @@
         "Explain how you reconnect a viewer or restart a transcription worker without duplicating a caption.",
         "Describe a test that measures latency, caption alignment, and recovery under load."
       ]
+    },
+    {
+      "id": "timed-auction-marketplace",
+      "title": "Design a timed online auction",
+      "topic": "Concurrent bids, authoritative deadlines, and a durable winner",
+      "tag": "Advanced",
+      "scenario": "A seller lists one item with a fixed closing time, and bidders raise the current price. Popular listings attract many observers and a burst of bids near the deadline. The final result must name at most one winner, and bidders must be able to check the outcome of a timed-out submission.",
+      "guide": [
+        "Agree on the cutoff rule, minimum increment, and what a late client sees.",
+        "Trace a bid from submission to the durable decision and the live display.",
+        "Explain how concurrent bids and the close job agree on one final outcome.",
+        "Show how retrying after a timeout returns the original decision, then test a burst around the deadline."
+      ]
     }
   ],
   "trend": {
-    "title": "Sync voice-agent memory to what the listener actually heard",
-    "intro": "The December 26 vLLM-Omni release candidate improves how MiniCPM-o 4.5 handles an interruption. It uses playback progress to remove unheard assistant output from the model’s working context while retaining incoming user media. If your voice agent can generate audio faster than the client can play it, track playback progress explicitly.",
+    "title": "Migrate saved routes when an agent’s model ID changes",
+    "intro": "Qwen Code’s December 27 nightly adds in-place model ID edits with reference migration. Model IDs can appear in new-session defaults, subagent defaults, auxiliary models, and fallback lists. An edit that updates the catalog alone can leave those readers pointing at a retired model or silently falling back to a different one.",
     "points": [
       {
-        "title": "Separate generated, buffered, and played audio",
-        "text": "Track playback progress against a response ID and the amount played within that response. Advance it from the player as audio is presented, since receiving a packet or putting it in a queue does not mean the listener heard it. If progress reports stall, bound how far generation can get ahead or use a conservative recovery path."
+        "title": "Map the references that use a route",
+        "text": "List the settings that select a model and decide what uniquely identifies a configured route. The same model name can exist at different endpoints. Resolve the old route against the same configuration scope and distinguish a provider model ID from a display label. Preserve intentional references to a different route with the same model name."
       },
       {
-        "title": "Stop playback and reconcile conversation state",
-        "text": "When the user interrupts, stop the current playback, discard queued audio for that response, and cancel unfinished generation. Use the last played position to trim the interrupted response through the provider’s supported mechanism. Preserve new user audio that arrived during the interruption. OpenAI’s Realtime guide documents this distinction for WebSocket clients whose playback buffers are managed in the app."
+        "title": "Commit the rename and matching references together",
+        "text": "Validate the target route for collisions and build the migration under one settings revision. Update the model entry and all matching saved references in one transaction or an atomic configuration write with a revision precondition. Reject competing changes and recompute the migration against fresh state. If you control your own catalog, an immutable internal route ID can reduce how many references a provider-side rename has to touch."
       },
       {
-        "title": "Test while audio is still playing after generation ends",
-        "text": "Force a playback buffer to build up, then interrupt partway through it. Check that no late packet restarts the interrupted audio and that the next turn does not treat unheard output as something already said. Repeat after the provider reports generation complete but the player still has audio queued. Measure interruption-to-silence latency, the accuracy of the playback cutoff, and whether any user speech was lost."
+        "title": "Test the readers after reload",
+        "text": "Use a fixture that selects the old route as the default, in the fallback list, and for a subagent. Rename it, restart the runtime, and verify each setting still resolves to the intended endpoint. Include a collision, a competing save, and two routes with the same model ID. Check in-flight sessions separately if they intentionally pin their launch configuration."
       }
     ],
-    "sourceTitle": "vLLM-Omni · v0.36.0rc1 release",
-    "sourceUrl": "https://github.com/vllm-project/vllm-omni/releases/tag/v0.36.0rc1",
-    "readingTitle": "vLLM-Omni · MiniCPM-o 4.5 interruption handling",
-    "readingUrl": "https://github.com/vllm-project/vllm-omni/pull/12023",
-    "readingSummary": "Shows how playback acknowledgements constrain generated audio and how the runtime drops unheard assistant output while retaining incoming user media.",
+    "sourceTitle": "Qwen Code · December 27 nightly",
+    "sourceUrl": "https://github.com/QwenLM/qwen-code/releases/tag/v0.32.0-nightly.20261227.86ebe1c4",
+    "readingTitle": "Qwen Code · Atomic model reference migration",
+    "readingUrl": "https://github.com/QwenLM/qwen-code/pull/22473",
+    "readingSummary": "The change documents route collisions, scope boundaries, ambiguous model IDs, and the saved selectors that are updated together.",
     "sources": [
       {
-        "title": "vLLM-Omni v0.36.0rc1 (December 26)",
-        "url": "https://github.com/vllm-project/vllm-omni/releases/tag/v0.36.0rc1",
-        "note": "Release candidate notes identify a change to interruption handling for MiniCPM-o 4.5."
+        "title": "Qwen Code v0.32.0 nightly (December 27)",
+        "url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.32.0-nightly.20261227.86ebe1c4",
+        "note": "Lists in-place model ID edits with atomic reference migration as a nightly change."
       },
       {
-        "title": "MiniCPM-o 4.5 playback-aware interruption change",
-        "url": "https://github.com/vllm-project/vllm-omni/pull/12023",
-        "note": "The implementation explains unit-level playback tracking and rollback. The PR reports CPU tests and leaves end-to-end testing to the target deployment."
+        "title": "Qwen Code model ID edit and migration implementation",
+        "url": "https://github.com/QwenLM/qwen-code/pull/22473",
+        "note": "Describes optimistic concurrency, preserved ambiguous references, and local reload and collision tests."
       },
       {
-        "title": "OpenAI Realtime conversations guide",
-        "url": "https://developers.openai.com/api/docs/guides/realtime-conversations#interruption-and-truncation",
-        "note": "Documents the client-managed playback cutoff for WebSocket connections and server-managed playback for WebRTC and SIP."
-      },
-      {
-        "title": "Qwen Code v0.32.0 (December 26)",
-        "url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.32.0",
-        "note": "Reviewed related agent-runtime changes, including the Harness drain setting and a change to skill execution paths."
+        "title": "SGLang v1.0.1 serving release",
+        "url": "https://github.com/sgl-project/sglang/releases/tag/v1.0.1",
+        "note": "Compared the recent serving and model support changes. This release covers a different layer from migration of saved agent settings."
       }
     ],
-    "reviewSummary": "Reviewed the December 26 vLLM-Omni release candidate and Qwen Code release, plus the documented OpenAI Realtime interruption flow. Playback-aware interruption adds guidance beyond the earlier live-steering and accelerator-memory briefings. The new release documents one model integration. Validate interruption behavior with your own transport and playback stack.",
-    "reviewed": "2026-12-27",
-    "updated": "2026-12-27"
+    "reviewSummary": "Reviewed the December 27 Qwen Code nightly and its model-edit implementation, and compared recent SGLang serving changes. The nightly describes coordinated changes to dependent references, which adds a migration test to earlier guidance on concurrent settings writes. Evidence is specific to the Qwen configuration surfaces covered by the change.",
+    "reviewed": "2026-12-28",
+    "updated": "2026-12-28"
   },
-  "featuredSystemId": "live-event-captioning",
+  "featuredSystemId": "timed-auction-marketplace",
   "trendHistory": [
+    {
+      "title": "Sync voice-agent memory to what the listener actually heard",
+      "intro": "The December 26 vLLM-Omni release candidate improves how MiniCPM-o 4.5 handles an interruption. It uses playback progress to remove unheard assistant output from the model’s working context while retaining incoming user media. If your voice agent can generate audio faster than the client can play it, track playback progress explicitly.",
+      "points": [
+        {
+          "title": "Separate generated, buffered, and played audio",
+          "text": "Track playback progress against a response ID and the amount played within that response. Advance it from the player as audio is presented, since receiving a packet or putting it in a queue does not mean the listener heard it. If progress reports stall, bound how far generation can get ahead or use a conservative recovery path."
+        },
+        {
+          "title": "Stop playback and reconcile conversation state",
+          "text": "When the user interrupts, stop the current playback, discard queued audio for that response, and cancel unfinished generation. Use the last played position to trim the interrupted response through the provider’s supported mechanism. Preserve new user audio that arrived during the interruption. OpenAI’s Realtime guide documents this distinction for WebSocket clients whose playback buffers are managed in the app."
+        },
+        {
+          "title": "Test while audio is still playing after generation ends",
+          "text": "Force a playback buffer to build up, then interrupt partway through it. Check that no late packet restarts the interrupted audio and that the next turn does not treat unheard output as something already said. Repeat after the provider reports generation complete but the player still has audio queued. Measure interruption-to-silence latency, the accuracy of the playback cutoff, and whether any user speech was lost."
+        }
+      ],
+      "sourceTitle": "vLLM-Omni · v0.36.0rc1 release",
+      "sourceUrl": "https://github.com/vllm-project/vllm-omni/releases/tag/v0.36.0rc1",
+      "readingTitle": "vLLM-Omni · MiniCPM-o 4.5 interruption handling",
+      "readingUrl": "https://github.com/vllm-project/vllm-omni/pull/12023",
+      "readingSummary": "Shows how playback acknowledgements constrain generated audio and how the runtime drops unheard assistant output while retaining incoming user media.",
+      "sources": [
+        {
+          "title": "vLLM-Omni v0.36.0rc1 (December 26)",
+          "url": "https://github.com/vllm-project/vllm-omni/releases/tag/v0.36.0rc1",
+          "note": "Release candidate notes identify a change to interruption handling for MiniCPM-o 4.5."
+        },
+        {
+          "title": "MiniCPM-o 4.5 playback-aware interruption change",
+          "url": "https://github.com/vllm-project/vllm-omni/pull/12023",
+          "note": "The implementation explains unit-level playback tracking and rollback. The PR reports CPU tests and leaves end-to-end testing to the target deployment."
+        },
+        {
+          "title": "OpenAI Realtime conversations guide",
+          "url": "https://developers.openai.com/api/docs/guides/realtime-conversations#interruption-and-truncation",
+          "note": "Documents the client-managed playback cutoff for WebSocket connections and server-managed playback for WebRTC and SIP."
+        },
+        {
+          "title": "Qwen Code v0.32.0 (December 26)",
+          "url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.32.0",
+          "note": "Reviewed related agent-runtime changes, including the Harness drain setting and a change to skill execution paths."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 26 vLLM-Omni release candidate and Qwen Code release, plus the documented OpenAI Realtime interruption flow. Playback-aware interruption adds guidance beyond the earlier live-steering and accelerator-memory briefings. The new release documents one model integration. Validate interruption behavior with your own transport and playback stack.",
+      "reviewed": "2026-12-27",
+      "updated": "2026-12-27"
+    },
     {
       "title": "Check available accelerator memory before loading a local agent model",
       "intro": "The December 25 AMD GAIA release candidate documents a setup fix that accounts for memory already used by other programs on a Windows integrated GPU. A model that fits nominal hardware capacity can still fail when the available graphics memory is smaller. Check the intended accelerator’s current memory budget before starting a load.",

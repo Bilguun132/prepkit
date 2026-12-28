@@ -9014,14 +9014,14 @@
     {
       "id": "tree-dynamic-programming",
       "title": "Dynamic programming on trees",
-      "subtitle": "Return a compact subtree summary and combine children after visiting them.",
-      "summary": "Tree DP uses postorder traversal to compute each node’s state from its children. Define precisely what a parent may receive: a height, one extendable path, or a pair of constrained choices. A complete answer inside the subtree may differ from the state returned upward. Because a tree has no shared descendant subproblems, a well-defined bottom-up recurrence visits each node once.",
+      "subtitle": "Solve the children first, then pass just enough information to the parent.",
+      "summary": "Tree dynamic programming builds an answer from the bottom of the tree. Each node receives summaries from its children, solves for its own branch, and returns a summary its parent can use.",
       "principles": [
-        "Write the returned-state contract before the recurrence. It must contain exactly what the parent needs.",
-        "Compute children first, then combine their states; define the empty-subtree base case explicitly.",
-        "Separate a path that may extend to the parent from a complete path that can join both children.",
-        "When parent decisions constrain children, return one state per constraint, such as take and skip.",
-        "With constant-size states, time is O(n). Recursive traversal uses O(h) stack; a skewed Python tree may need an explicit postorder stack to avoid recursion-depth limits."
+        "Define what the parent gets back and what the empty subtree returns before writing the combination rule.",
+        "Process the children first. Once their answers are known, the parent can combine them without visiting their descendants again.",
+        "Keep a separate answer for paths that join both child branches. A path sent to the parent can continue into only one child branch.",
+        "Return separate costs or scores when the parent can put a child in different situations. Mark impossible choices explicitly.",
+        "If work at each node stays bounded, visiting n nodes takes O(n) time. Recursive visits use O(h) space, where h is the number of nodes on the deepest root-to-leaf route."
       ],
       "conceptFrames": {
         "items": [
@@ -9037,8 +9037,8 @@
               3,
               4
             ],
-            "caption": "Tree edges are 1→2, 1→3, 2→4, 2→5. For a height summary, an empty subtree has height 0.",
-            "state": "leaf height=1+max(0,0)=1"
+            "state": "Height(4) = 1, height(5) = 1",
+            "caption": "Tree edges are 1→2, 1→3, 2→4, and 2→5. Both children of each leaf are empty and have height 0."
           },
           {
             "active": [
@@ -9046,15 +9046,15 @@
               3,
               4
             ],
-            "caption": "Node 2 receives both leaf heights and returns a single extendable height.",
-            "state": "height(2)=1+max(1,1)=2"
+            "state": "Height(2) = 2. Best path so far = 2 edges",
+            "caption": "Node 2 returns 1 + max(1,1). The complete path 4 → 2 → 5 uses 1 + 1 edges."
           },
           {
             "active": [
               2
             ],
-            "caption": "Node 3 is also a leaf, so its returned height is 1.",
-            "state": "height(3)=1"
+            "state": "Height(3) = 1. Best path so far = 2 edges",
+            "caption": "Node 3 is a leaf. Its longest path has zero edges."
           },
           {
             "active": [
@@ -9062,19 +9062,18 @@
               1,
               2
             ],
-            "caption": "Root 1 receives heights 2 and 1. It can return height 3, while the complete path through it has 3 edges.",
-            "state": "return height=3 · through-root edges=2+1=3"
+            "state": "Height(1) = 3. Best path so far = 3 edges",
+            "caption": "The root returns 1 + max(2,1). Its two branches can join into a complete path of 2 + 1 edges."
           },
           {
             "active": [
-              0,
-              1,
-              2,
               3,
-              4
+              1,
+              0,
+              2
             ],
-            "caption": "The parent summary and full answer measure different things. State that distinction to avoid off-by-one or branching errors.",
-            "state": "one subtree summary per node · O(n) work"
+            "state": "Longest path: 4 → 2 → 1 → 3",
+            "caption": "The best complete path uses three edges. Its two branches meet at node 1."
           }
         ]
       },
@@ -9139,10 +9138,11 @@
             "steps": [
               "The leaves 3, 4, and 5 return height 1.",
               "Node 2 can join the branches ending at 4 and 5, making a path of two edges. Its own returned height is 2.",
-              "The root receives heights 2 and 1. Joining them makes a three-edge path, such as 4 → 2 → 1 → 3."
+              "The root receives heights 2 and 1. Joining them makes a three-edge path, such as 4 → 2 → 1 → 3.",
+              "Quick check. What is the diameter if node 1 has only one child and that child is a leaf? One edge. The other branch has height 0, so the path through 1 uses 1 + 0 edges."
             ],
             "whyItWorks": "Every path reaches a highest node. Considering both branches at every node eventually considers that highest point of the longest path.",
-            "cost": "O(n) time. Recursive stack space is O(h), where h is the height.",
+            "cost": "Visit each of n nodes once, so time is O(n). Recursion uses O(h) space for calls on the current branch, where h is the height in nodes.",
             "pitfall": "Measure the returned height in nodes and the diameter in edges. A tree with one node has diameter 0."
           }
         },
@@ -9151,7 +9151,7 @@
           "number": 124,
           "url": "https://leetcode.com/problems/binary-tree-maximum-path-sum/",
           "difficulty": "Hard",
-          "prompt": "Find the maximum sum of a nonempty simple path anywhere in a binary tree.",
+          "prompt": "Find a path with the highest sum of node values. It may start and end anywhere, must visit at least one node, and cannot visit the same node twice.",
           "why": "Return node.val+max(0,left_gain,right_gain) as one extendable branch. Update a global best with node.val+max(0,left_gain)+max(0,right_gain), which can join both children locally. Initialize the best to negative infinity so all-negative trees still select one node.",
           "visual": {
             "items": [
@@ -9205,10 +9205,11 @@
             "steps": [
               "Leaves 15 and 7 return their own values. Node 20 can join them into a complete path worth 42.",
               "Only one branch can continue upward from 20, so return 20 + 15 = 35.",
-              "At the root, the best joined path there is -10 + 9 + 35 = 34. Keep 42 as the overall best."
+              "At the root, the best joined path there is -10 + 9 + 35 = 34. Keep 42 as the overall best.",
+              "Quick check. In the tree [-4,-2,-6], what is the best sum? It is -2 from the single node -2. Adding either negative neighbor would lower the sum."
             ],
             "whyItWorks": "A simple path can join at most two child branches at its highest node. A branch passed to the parent can extend into at most one child.",
-            "cost": "O(n) time and O(h) recursive stack space.",
+            "cost": "Each node combines two child gains in constant time, so total time is O(n). Recursion uses O(h) space, where h is the height in nodes.",
             "pitfall": "An all-negative tree still needs a nonempty path. Start the overall best at negative infinity or at the root’s value."
           }
         },
@@ -9269,42 +9270,140 @@
             "steps": [
               "Return two scores at each node, one for taking it and one for skipping it. The two lowest leaves return (3, 0) and (1, 0).",
               "The left child returns (2, 3) and the right child returns (3, 1). Taking a parent requires skipping that parent’s child.",
-              "Taking the root gives 3 + 3 + 1 = 7. Skipping it lets each side choose its better score, giving 3 + 3 = 6."
+              "Taking the root gives 3 + 3 + 1 = 7. Skipping it lets each side choose its better score, giving 3 + 3 = 6.",
+              "Quick check. With a node worth 5 and one child worth 8, what pair does the parent get? It gets (5,8). Taking the 5 forces the child to be skipped. Skipping the 5 lets you take the 8."
             ],
             "whyItWorks": "Once the current node’s choice is fixed, the child subtrees have no edges between them, so their best allowed scores can be added independently.",
-            "cost": "O(n) time and O(h) recursive stack space.",
+            "cost": "Each of the n nodes returns two numbers with constant work, so time is O(n). Recursion uses O(h) space for a tree of height h.",
             "pitfall": "When skipping a node, either take or skip each child. Do not automatically take both children."
+          }
+        },
+        {
+          "title": "Binary Tree Cameras",
+          "number": 968,
+          "url": "https://leetcode.com/problems/binary-tree-cameras/",
+          "difficulty": "Hard",
+          "prompt": "Place as few cameras as possible so every node is watched. A camera watches its own node, its parent, and its immediate children.",
+          "why": "A parent needs to know which costs assume its help and which costs put a camera on the child. Compute three minimum costs at each node, then take the best root cost that covers the root.",
+          "visual": {
+            "items": [
+              "A · root",
+              "B · child of A",
+              "C · child of A",
+              "D · child of B",
+              "E · child of C",
+              "F · child of D"
+            ],
+            "frames": [
+              {
+                "active": [
+                  5,
+                  4
+                ],
+                "state": "E and F: (1, ∞, 0)",
+                "caption": "Each leaf can use a camera or wait for its parent. It cannot be covered from below because it has no children."
+              },
+              {
+                "active": [
+                  3,
+                  5
+                ],
+                "state": "D: (1, 1, ∞)",
+                "caption": "A camera on D covers F. A camera on F covers D. If D asks B to cover it, it has no camera and F cannot have one either. F would be uncovered."
+              },
+              {
+                "active": [
+                  1,
+                  3
+                ],
+                "state": "B: (2, 1, 1)",
+                "caption": "A camera on B costs 1 plus the cheapest cost for D, which is 1. With no camera on B, a camera on D covers it. If B waits for A, D can be covered by F instead."
+              },
+              {
+                "active": [
+                  2,
+                  4
+                ],
+                "state": "C: (1, 1, ∞)",
+                "caption": "Like D, C has one leaf below it. One camera on either C or E covers them both."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2
+                ],
+                "state": "A: (3, 2, 2)",
+                "caption": "A camera on A costs 1, plus 1 from each child. To cover A from below, use a camera on C and choose the covered-from-below state for B. The waiting state also costs 2 but leaves A uncovered."
+              },
+              {
+                "active": [
+                  2,
+                  3
+                ],
+                "state": "Answer: 2 cameras, on C and D",
+                "caption": "A has no parent, so ignore its waiting cost. C watches A and E. D watches B and F."
+              }
+            ]
+          },
+          "walkthrough": {
+            "input": "Root A has children B and C. B has child D, C has child E, and D has child F. The letters identify nodes for the walkthrough; the input node values do not affect coverage.",
+            "output": "2 cameras. Put one on C and the other on D.",
+            "steps": [
+              "For each node return three minimum costs in this order: a camera here, covered by a child’s camera with no camera here, or waiting for a parent’s camera. In all three cases every strict descendant is covered. Use ∞ for a state that cannot happen.",
+              "A leaf has costs (1, ∞, 0). You can install one camera, or save it and ask the parent to cover the leaf. There is no child that can cover it.",
+              "With a camera here, add 1 and take the cheapest of all three states for each child. To cover this node from below, require at least one child to have a camera and require every child to be covered. If this node waits for its parent, each child must be covered by a camera farther down in its own subtree.",
+              "D and C each have a single leaf. Their costs are (1,1,∞): one camera on the parent or leaf covers both, and waiting at the parent would leave the leaf with no coverage. At B, the costs are (2,1,1). A camera at B needs one more camera below; D can cover B directly, or F can cover D while B waits.",
+              "At A, the three costs are (3,2,2). Since there is no parent to help A, take the smaller of 3 and 2. A camera at C covers A, and a camera at D covers B.",
+              "Quick check. What does the algorithm return for a tree with just the root? One. The root’s costs are (1,∞,0), and the zero assumes a parent that does not exist."
+            ],
+            "whyItWorks": "Only the nodes at either end of a parent-child edge can cover each other across that edge. The three states capture exactly what the subtree contributes and whether it needs coverage from above. Once you choose compatible states at a node, its child subtrees do not share any nodes, so the minimum costs add.",
+            "cost": "A binary node has at most two children and three states, so there are only a fixed number of child-state combinations to check. Visiting n nodes takes O(n) time. Returning the three numbers directly uses O(h) space for the recursion stack.",
+            "pitfall": "For the covered-from-below state, at least one child needs a camera. Two already-covered children with no cameras at their roots cannot cover their parent. Also exclude the waiting state at the root."
           }
         }
       ],
       "lesson": {
-        "intuition": "Picture a family tree. If you want to know how far the lowest descendant is, each child can answer for their own branch first. Once both answers are ready, you can answer for the parent. Tree dynamic programming uses the same idea. Each branch sends up a small summary, and the parent uses those summaries to solve its larger part of the problem.",
+        "intuition": "Start with a tree of five nodes. Node 1 has children 2 and 3, and node 2 has children 4 and 5. A node can tell its parent how tall its branch is. A leaf reports 1. Node 2 reports 2 because its deepest route is two nodes long. Node 1 reports 3. Those same reports also help find the longest path anywhere in the tree, including one that joins two branches.",
         "terms": [
           {
+            "term": "Node, edge and leaf",
+            "definition": "A node is a point in the tree. An edge links a parent and a child. A leaf is a node with no children."
+          },
+          {
             "term": "Subtree",
-            "definition": "A node with all of its descendants. Children are the nodes immediately below it."
+            "definition": "A node and every node below it. The two child subtrees have no nodes in common."
+          },
+          {
+            "term": "Height",
+            "definition": "Here, the number of nodes on the longest route from the current node down to a leaf. An empty branch has height 0."
           },
           {
             "term": "Postorder",
-            "definition": "Visit both children before doing the work at their parent."
+            "definition": "Finish both child subtrees before calculating the parent’s answer."
           },
           {
             "term": "State",
-            "definition": "The specific information a node reports to its parent, such as one height or two possible scores."
+            "definition": "The information the parent receives. It can be a single height or a list of answers for different situations."
+          },
+          {
+            "term": "Base case",
+            "definition": "The answer for a subtree you can solve immediately, such as height 0 for an empty branch."
           }
         ],
         "steps": [
-          "Write down what an empty branch returns. For height measured in nodes, the answer is zero.",
-          "At a node, ask each child for its branch height.",
-          "Return one plus the larger height. The extra one counts the current node.",
-          "If you need the longest path anywhere, also check the path that joins both child branches at this node. Save that result separately because the parent can continue only one branch."
+          "For this example, return height in nodes. Empty children return 0, so leaves 4 and 5 return 1 each.",
+          "At node 2, take 1 + max(1,1) = 2 for the height. The path from 4 through 2 to 5 has two edges, so record 2 as the longest path found so far.",
+          "Node 3 is a leaf and returns 1. At the root, the height is 1 + max(2,1) = 3. The path 4 → 2 → 1 → 3 has 2 + 1 = 3 edges, updating the longest path to 3.",
+          "Returning one branch is safe because a path going from the parent through this node can continue into just one child. The two-branch path is already complete, so it competes for the overall answer separately.",
+          "With a bounded number of calculations per node, n nodes take O(n) time. Recursive calls keep up to h nodes on the call stack at once. For a very deep tree in Python, use an explicit stack to keep the same visits without reaching the recursion limit."
         ],
         "check": {
-          "question": "The left branch has height 2 and the right has height 1. How many edges are on the path that joins them through their parent?",
-          "answer": "Three. Height 2 means two edges from the parent down the left side, and height 1 means one edge from the parent down the right."
+          "question": "At node 2 the child heights are 1 and 1. What height goes to its parent, and what is the path length through node 2 in edges?",
+          "answer": "Return height 2 in nodes, for example the route 2 → 4. Save 2 edges as a complete path through node 2, for the route 4 → 2 → 5. Both numbers are 2 here, but they measure different routes."
         }
       }
     }
   ],
-  "featuredTopicId": "greedy-intervals"
+  "featuredTopicId": "tree-dynamic-programming"
 }
