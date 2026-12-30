@@ -4019,7 +4019,8 @@
               "Choose to include 2, and then include 5. Save [2, 5] after making both decisions.",
               "Undo the inclusion of 5. Try excluding 5 while keeping 2. Save [2].",
               "Undo the inclusion of 2, then try its exclude branch. Include 5 to save [5].",
-              "Undo the inclusion of 5. Excluding both values leaves an empty path, so save []."
+              "Undo the inclusion of 5. Excluding both values leaves an empty path, so save [].",
+              "Quick check. How many subsets does [] have? One: the empty subset. There is one way to make no choices."
             ],
             "whyItWorks": "Each subset says exactly which input positions it contains. The two branches at each position cover every such choice while a fixed index order prevents duplicates.",
             "cost": "O(n × 2ⁿ) worst-case time including copying the subsets. Recursion and the current path use O(n) extra space beyond the returned answers.",
@@ -4095,7 +4096,8 @@
               "Start with no used items. Pick 4 for the first position and mark it used.",
               "Only 7 is available for the second position. Mark it used and save [4, 7].",
               "Undo 7 on return, then undo 4 when done with that first-position branch.",
-              "Pick 7 first this time. With 4 available again, choose it second and save [7, 4]."
+              "Pick 7 first this time. With 4 available again, choose it second and save [7, 4].",
+              "Quick check. How many permutations does [1, 2] have? Two. Choose 1 then 2, or 2 then 1."
             ],
             "whyItWorks": "A path never uses the same input position twice. At depth n, it therefore uses all n positions exactly once. Trying every unused position at each step generates every ordering.",
             "cost": "O(n × n!) time, including copying all orderings. The path, used flags, and recursion use O(n) space beyond the returned answers.",
@@ -4194,43 +4196,122 @@
               "Choose 2 twice. The remaining amounts are 5 and then 3. A third 2 would leave 1, too little for any candidate.",
               "Backtrack to [2, 2]. Try 3 in place of the third 2. The remaining amount is zero, so save [2, 2, 3].",
               "Backtrack to [2]. A next choice of 3 leaves 2. Because the branch can only reuse 3 or take larger numbers, it cannot finish.",
-              "From [2], try 5. The remaining amount is zero, so save [2, 5]. Branches starting at 3 or 5 cannot reach 7 without a smaller candidate."
+              "From [2], try 5. The remaining amount is zero, so save [2, 5]. Branches starting at 3 or 5 cannot reach 7 without a smaller candidate.",
+              "Quick check. Can [2] be used twice for target 4 if 2 is a candidate? Yes. This problem allows reusing a candidate, so keep its index available."
             ],
             "whyItWorks": "Each multiset of candidates has one nondecreasing sequence, so using only the current index or later indices covers each combination once. Because every candidate is positive, the remaining amount falls and too-large choices can safely be skipped.",
             "cost": "The search can take exponential time. With m candidates and smallest value a, there are at most m choices per step and at most floor(target ÷ a) steps on a branch. Copying results takes time proportional to their total length. The path and recursion use space proportional to depth, excluding output and any sorted copy of candidates.",
             "pitfall": "Advancing past the chosen index would forbid reuse. Going back to index zero at every depth would generate different orders of the same combination."
           }
+        },
+        {
+          "title": "Palindrome Partitioning",
+          "number": 131,
+          "difficulty": "Medium",
+          "url": "https://leetcode.com/problems/palindrome-partitioning/",
+          "prompt": "Split a string into every possible list of pieces where each piece reads the same forward and backward.",
+          "why": "Try each next piece starting at the first unused character. Only extend the path with a palindrome, and undo that choice after exploring it.",
+          "visual": {
+            "items": [
+              "a",
+              "a",
+              "b"
+            ],
+            "frames": [
+              {
+                "active": [
+                  0
+                ],
+                "state": "Path: [a]. Next index: 1",
+                "caption": "Take the first a. A single character reads the same in both directions."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Path: [a, a]. Next index: 2",
+                "caption": "Take the second a as its own piece."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "Save [a, a, b]",
+                "caption": "Take b and reach the end. Save a copy."
+              },
+              {
+                "active": [
+                  1,
+                  2
+                ],
+                "state": "Path: [a]. Skip ab",
+                "caption": "Undo b and the second a. The remaining substring ab is not a palindrome."
+              },
+              {
+                "active": [
+                  0,
+                  1
+                ],
+                "state": "Path: [aa]",
+                "caption": "Undo the first a. Try aa as one piece. Its two characters match."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "Save [aa, b]",
+                "caption": "Take b, reach the end, and save. The whole string aab is not a palindrome, so stop."
+              }
+            ]
+          },
+          "walkthrough": {
+            "input": "s = \"aab\"",
+            "output": "[[\"a\", \"a\", \"b\"], [\"aa\", \"b\"]]",
+            "steps": [
+              "Keep a path of pieces and an index for the first unused character. Try a at index 0.",
+              "Try a at index 1, then b at index 2. Save a copy when the index reaches 3.",
+              "Undo b and a. Try ab from index 1. Its ends differ, so reject it.",
+              "Undo the first a. Try aa from index 0, then b from index 2. Save the second partition.",
+              "Undo the choices. The whole aab has different ends, so reject it.",
+              "Quick check. Is aba a palindrome? Yes. The first and last characters match and the middle character stands alone."
+            ],
+            "whyItWorks": "Every valid partition starts with a palindromic prefix of the unused suffix. Trying every prefix and undoing each choice explores all valid partitions. A non-palindromic piece cannot be repaired by adding a separate piece.",
+            "cost": "For n characters there are at most 2ⁿ⁻¹ ways to place cuts. Checking and copying pieces adds work. A straightforward upper bound is O(n² × 2ⁿ) time. The path and recursion use O(n) space beyond output, excluding substring copies.",
+            "pitfall": "Save a copy of the path at the end. Undo a piece after exploring it, and advance to the character after the piece."
+          }
         }
       ],
       "lesson": {
-        "intuition": "Imagine trying two-letter codes. You can choose A or B for either position, except the code BB is forbidden. Try A first, fill the second position, then erase the second letter so you can try its alternative. After finding every code that starts with A, erase A and start with B.",
+        "intuition": "Imagine choosing which of two cards to put in a bag. For each card, try putting it in, then take it out and try leaving it out. Each finished bag is one subset. Backtracking uses the same sequence of choices on a list.",
         "terms": [
           {
             "term": "Path",
-            "definition": "The choices made so far, such as [A] when only the first position is filled."
+            "definition": "The choices currently in the bag."
           },
           {
             "term": "Branch",
-            "definition": "All continuations of one choice. The branch starting at [A] contains AA and AB."
+            "definition": "One choice and all the choices that follow it."
           },
           {
-            "term": "Recursion and base case",
-            "definition": "A function calls itself on the next choice. A base case tells it when to stop, such as when the code is complete."
+            "term": "Base case",
+            "definition": "The point where there are no cards left to decide about."
           },
           {
-            "term": "Pruning",
-            "definition": "Skipping a choice that cannot lead to a valid answer. In the code example, B cannot follow B."
+            "term": "Backtrack",
+            "definition": "Undo the last choice so the next branch starts with the same earlier choices."
           }
         ],
         "steps": [
-          "Start with an empty path. Each call works on the next open position.",
-          "Pick a legal choice and append it to the path. Recurse to fill the next position.",
-          "At a complete answer, save a copy and return. In Python, path.copy() keeps the saved list independent.",
-          "After the recursive call returns, pop the choice made by this call. The restored path is the starting point for its next branch."
+          "For [2, 5], start with an empty path. At index 0, include 2.",
+          "At index 1, include 5. No values remain, so save a copy of [2, 5].",
+          "Remove 5 from the path. Skip 5 and save a copy of [2].",
+          "Remove 2. Repeat the two choices for 5, saving [5] and [].",
+          "Every index has two choices. There are 2ⁿ finished paths for n distinct values. Copying each path takes up to n steps, so time is O(n × 2ⁿ). The path and recursion use O(n) space beyond the results."
         ],
         "check": {
-          "question": "After saving AA, which A do you remove to try AB? How many valid codes will you save altogether?",
-          "answer": "Remove only the second A. The first A stays while you try B as the second letter. The final codes are AA, AB, and BA. You skip BB."
+          "question": "After saving [2, 5], what must happen before saving [2]?",
+          "answer": "Remove 5 from the current path, then take the skip branch. Save a new copy of [2] so later changes leave it intact."
         }
       }
     },
@@ -9508,5 +9589,5 @@
       }
     }
   ],
-  "featuredTopicId": "two-pointers"
+  "featuredTopicId": "backtracking"
 }

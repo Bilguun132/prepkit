@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-29T07:59:41+08:00",
+  "lastUpdated": "2026-12-30T08:04:27+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -9396,6 +9396,131 @@
         ],
         "verify": "Run incompatible pull request pairs, withdraw an early entry during later CI, and replay old result callbacks. Kill the writer immediately after a successful ref update. Assert that main advances only to tested commits, retries settle the same intent, and queue status matches Git after recovery."
       }
+    },
+    "database-connection-pooler": {
+      "intro": "Reuse backend connections across short transactions with a bounded pool per database and user.",
+      "sections": [
+        {
+          "title": "Define the contract",
+          "body": "Support authenticated clients opening a connection, running a transaction and closing it. In transaction mode, pin one backend for the duration of the transaction. Session state cannot be assumed to persist between transactions. Offer a separate session pool for clients that need it."
+        },
+        {
+          "title": "Route a transaction",
+          "body": "Authenticate the client and select a pool by database, user and policy. On BEGIN, acquire an idle backend or wait in a bounded queue. Execute statements on that backend until COMMIT or ROLLBACK completes. Reset or discard connections with unsafe state before reuse. Reject or time out waiting requests when the queue is full."
+        },
+        {
+          "title": "Handle failures",
+          "body": "If a client disconnects during a transaction, roll back and verify the backend is idle before reuse. Discard a broken connection. A lost response to COMMIT can leave the outcome unknown, so the application must reconcile before retrying a non-idempotent operation. Limit total connections across pooler replicas."
+        },
+        {
+          "title": "Verify under load",
+          "body": "Run many clients with a small backend budget. Check that no backend serves two transactions at once, that waiting requests time out, and that a disconnected client cannot leak state to the next client. Kill a backend during COMMIT and check the application reports an uncertain outcome."
+        }
+      ],
+      "board": [
+        {
+          "title": "Run a transaction",
+          "steps": [
+            {
+              "name": "Client",
+              "detail": "Connects and begins a transaction.",
+              "stackIds": []
+            },
+            {
+              "name": "Pool manager",
+              "detail": "Authenticates and selects the database and user pool.",
+              "stackIds": [
+                "pool"
+              ]
+            },
+            {
+              "name": "Backend connection",
+              "detail": "Runs statements on the assigned connection.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "Pool manager",
+              "detail": "Releases the backend after transaction completion.",
+              "stackIds": [
+                "pool"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Handle a disconnect",
+          "steps": [
+            {
+              "name": "Client connection",
+              "detail": "Closes while a transaction is active.",
+              "stackIds": []
+            },
+            {
+              "name": "Pool manager",
+              "detail": "Rolls back or discards the backend.",
+              "stackIds": [
+                "pool",
+                "db"
+              ]
+            },
+            {
+              "name": "Waiting client",
+              "detail": "Receives a clean connection when one is available.",
+              "stackIds": [
+                "pool"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "pool",
+          "name": "PgBouncer",
+          "role": "Connection reuse and pooling.",
+          "reason": "Transaction pooling assigns a server connection for a transaction and returns it to the pool afterward.",
+          "tradeoff": "Some session features require session pooling. Size pools across replicas and monitor waits.",
+          "highlight": true
+        },
+        {
+          "id": "db",
+          "name": "PostgreSQL",
+          "role": "Authoritative transaction state.",
+          "reason": "The database executes transactions and commits durable changes.",
+          "tradeoff": "Connection count and concurrent queries consume resources. A lost commit response requires application reconciliation.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Accept database connections, run transactions and release connections for reuse. Support session pooling for session-dependent clients.",
+        "constraints": "Bound backend connections across replicas and cap waiting time. Preserve transaction isolation and client authentication.",
+        "outOfScope": "SQL query optimization and database replication.",
+        "entities": "Client connection, backend connection, pool key, wait queue and transaction state.",
+        "interfaces": [
+          {
+            "call": "PostgreSQL wire protocol",
+            "purpose": "Authenticate and execute SQL transactions."
+          },
+          {
+            "call": "Pool metrics",
+            "purpose": "Expose active, idle and waiting connections."
+          }
+        ],
+        "baseline": "Select a pool after authentication, acquire a backend at transaction start, pin it until completion and release it after checking it is safe to reuse.",
+        "deepDives": [
+          {
+            "question": "How do you handle session state?",
+            "response": "Use session pooling for features requiring a stable backend. Transaction pooling needs compatible clients and careful cleanup. Discard unsafe connections."
+          },
+          {
+            "question": "What happens during overload or a disconnect?",
+            "response": "Bound the wait queue and enforce deadlines. Roll back abandoned transactions. If commit status is uncertain, let the application reconcile using its own request identifier."
+          }
+        ],
+        "verify": "Load-test more clients than backend slots. Disconnect a client mid-transaction and interrupt a commit response. Check limits, cleanup and uncertain outcomes."
+      }
     }
   },
   "systems": [
@@ -10241,68 +10366,124 @@
         "Explain what happens to later candidates when an earlier entry fails or is withdrawn.",
         "Describe how the service recovers after a branch update succeeds but its response is lost."
       ]
+    },
+    {
+      "id": "database-connection-pooler",
+      "title": "Design a database connection pooler",
+      "topic": "Connection reuse, transaction boundaries, and overload",
+      "tag": "Advanced",
+      "scenario": "Thousands of application clients share a PostgreSQL database with a limited connection budget. Design a pooler that queues transactions briefly and protects the database during bursts.",
+      "guide": [
+        "Define session and transaction pooling semantics.",
+        "Trace a transaction through the pool.",
+        "Explain overload and backend failure.",
+        "Verify connection limits and session isolation."
+      ]
     }
   ],
   "trend": {
-    "title": "Ask before turning an agent task into a schedule",
-    "intro": "Hermes Agent v1.1.2, published December 28, describes a trial that offers to repeat an eligible finished task. The offer is optional and a new chat message dismisses it. Treat deciding that a task could repeat and authorizing a recurring job as two distinct events.",
+    "title": "Bound agent reconnect replay and provide a snapshot fallback",
+    "intro": "The December 29 Hermes canary describes paging reconnect replay and falling back to a reload for large windows. A reconnecting client needs a way to recover state when its event backlog is too large.",
     "points": [
       {
-        "title": "Show what accepting will schedule",
-        "text": "Keep the proposed task as a draft. Show the action, destinations, recurrence, time zone, and first run before the user accepts. Make the draft expire, and let the user dismiss it or keep chatting without creating a job."
+        "title": "Budget replay by bytes",
+        "text": "Track a cursor per session and request a bounded replay window. Hermes documents a 256 KiB threshold in its supported replay path. Choose a budget based on your own client memory and latency limits."
       },
       {
-        "title": "Bind acceptance to a specific offer",
-        "text": "Create the job only from a dedicated confirmation tied to the offer ID and revision. Record acceptance and job creation together, or use a durable handoff with the same idempotency key. Re-check permissions before future runs and show the enabled schedule in a place where the user can pause or remove it."
+        "title": "Recover from a snapshot",
+        "text": "When the server signals that replay is insufficient, fetch a current snapshot with a cursor and resume from that point. Preserve outstanding user requests. Handle events arriving during the snapshot handoff by sequence."
       },
       {
-        "title": "Test conversation, retries, and restarts",
-        "text": "Send an ordinary follow-up while the offer is visible and confirm that it creates no job. Double-submit the dedicated action and verify there is only one schedule. Test a stale offer and restart between acceptance and scheduling. If you cap how often a chat sees suggestions, test that limit across reloads and process restarts."
+        "title": "Test the handoff",
+        "text": "Disconnect during a long response, exceed the replay budget, and reconnect with a pending approval. Verify the client restores the current state without duplicate output. Test the case where a stream cannot be reconstructed from a snapshot."
       }
     ],
-    "sourceTitle": "Hermes Agent · v1.1.2 release",
-    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2",
-    "readingTitle": "Hermes Agent · Routine-offer acceptance change",
-    "readingUrl": "https://github.com/NousResearch/hermes-agent/pull/176381",
-    "readingSummary": "The change prevents ordinary typed messages from being treated as acceptance of a recurring task offer.",
+    "sourceTitle": "Hermes Agent · December 29 canary",
+    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261229T064713Z-v1.1.2",
+    "readingTitle": "Hermes · Gateway replay documentation",
+    "readingUrl": "https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/developer-guide/programmatic-integration.md",
+    "readingSummary": "Documents replay budgets, snapshot recovery and preservation of open requests.",
     "sources": [
       {
-        "title": "Hermes Agent v1.1.2",
-        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2",
-        "note": "Announces a trial on a subset of new installs. It does not report adoption or outcome data."
+        "title": "Hermes December 29 canary",
+        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261229T064713Z-v1.1.2",
+        "note": "Describes paging and bounded reconnect replay in a canary build."
       },
       {
-        "title": "Hermes routine-offer implementation",
-        "url": "https://github.com/NousResearch/hermes-agent/pull/176049",
-        "note": "Introduces a separate proposal after a completed task."
+        "title": "Hermes gateway integration guide",
+        "url": "https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/developer-guide/programmatic-integration.md",
+        "note": "Specifies replay budgets and cases that still require replay."
       },
       {
-        "title": "Hermes explicit acceptance fix",
-        "url": "https://github.com/NousResearch/hermes-agent/pull/176381",
-        "note": "Documents the behavior when the user types a regular message instead of using the offer’s actions."
-      },
-      {
-        "title": "Hermes offer limit across agent reloads",
-        "url": "https://github.com/NousResearch/hermes-agent/pull/176407",
-        "note": "Distinguishes rebuilding an agent inside its gateway from a whole gateway restart."
-      },
-      {
-        "title": "Qwen Code v0.33.1",
-        "url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.33.1",
-        "note": "Confirms stable release of the model reference migration covered in the previous briefing."
-      },
-      {
-        "title": "OpenClaw v2026.12.22",
-        "url": "https://docs.openclaw.ai/releases/2026.12.22",
-        "note": "Reviewed fixes for recovering or resuming agent work after a gateway restart."
+        "title": "PostgreSQL logical decoding",
+        "url": "https://www.postgresql.org/docs/15/logicaldecoding-explanation.html",
+        "note": "Documents possible repeated changes after a crash, relevant to durable cursor recovery."
       }
     ],
-    "reviewSummary": "Reviewed the December 28 releases of Hermes, Qwen Code, and OpenClaw. The Hermes routine-offer trial adds a practical test for consent before a one-time action becomes recurring. The source describes a limited rollout and specific reload behavior. The suggested acceptance and durability tests are engineering guidance for other schedulers.",
-    "reviewed": "2026-12-29",
-    "updated": "2026-12-29"
+    "reviewSummary": "Reviewed the December 29 Hermes canary and its gateway integration guide, alongside PostgreSQL logical decoding recovery guarantees. The canary adds a concrete bounded replay and snapshot fallback pattern. Its documented exceptions require replay for some in-progress output. Validate behavior on the deployed version.",
+    "reviewed": "2026-12-30",
+    "updated": "2026-12-30"
   },
-  "featuredSystemId": "pull-request-merge-queue",
+  "featuredSystemId": "database-connection-pooler",
   "trendHistory": [
+    {
+      "title": "Ask before turning an agent task into a schedule",
+      "intro": "Hermes Agent v1.1.2, published December 28, describes a trial that offers to repeat an eligible finished task. The offer is optional and a new chat message dismisses it. Treat deciding that a task could repeat and authorizing a recurring job as two distinct events.",
+      "points": [
+        {
+          "title": "Show what accepting will schedule",
+          "text": "Keep the proposed task as a draft. Show the action, destinations, recurrence, time zone, and first run before the user accepts. Make the draft expire, and let the user dismiss it or keep chatting without creating a job."
+        },
+        {
+          "title": "Bind acceptance to a specific offer",
+          "text": "Create the job only from a dedicated confirmation tied to the offer ID and revision. Record acceptance and job creation together, or use a durable handoff with the same idempotency key. Re-check permissions before future runs and show the enabled schedule in a place where the user can pause or remove it."
+        },
+        {
+          "title": "Test conversation, retries, and restarts",
+          "text": "Send an ordinary follow-up while the offer is visible and confirm that it creates no job. Double-submit the dedicated action and verify there is only one schedule. Test a stale offer and restart between acceptance and scheduling. If you cap how often a chat sees suggestions, test that limit across reloads and process restarts."
+        }
+      ],
+      "sourceTitle": "Hermes Agent · v1.1.2 release",
+      "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2",
+      "readingTitle": "Hermes Agent · Routine-offer acceptance change",
+      "readingUrl": "https://github.com/NousResearch/hermes-agent/pull/176381",
+      "readingSummary": "The change prevents ordinary typed messages from being treated as acceptance of a recurring task offer.",
+      "sources": [
+        {
+          "title": "Hermes Agent v1.1.2",
+          "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2",
+          "note": "Announces a trial on a subset of new installs. It does not report adoption or outcome data."
+        },
+        {
+          "title": "Hermes routine-offer implementation",
+          "url": "https://github.com/NousResearch/hermes-agent/pull/176049",
+          "note": "Introduces a separate proposal after a completed task."
+        },
+        {
+          "title": "Hermes explicit acceptance fix",
+          "url": "https://github.com/NousResearch/hermes-agent/pull/176381",
+          "note": "Documents the behavior when the user types a regular message instead of using the offer’s actions."
+        },
+        {
+          "title": "Hermes offer limit across agent reloads",
+          "url": "https://github.com/NousResearch/hermes-agent/pull/176407",
+          "note": "Distinguishes rebuilding an agent inside its gateway from a whole gateway restart."
+        },
+        {
+          "title": "Qwen Code v0.33.1",
+          "url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.33.1",
+          "note": "Confirms stable release of the model reference migration covered in the previous briefing."
+        },
+        {
+          "title": "OpenClaw v2026.12.22",
+          "url": "https://docs.openclaw.ai/releases/2026.12.22",
+          "note": "Reviewed fixes for recovering or resuming agent work after a gateway restart."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 28 releases of Hermes, Qwen Code, and OpenClaw. The Hermes routine-offer trial adds a practical test for consent before a one-time action becomes recurring. The source describes a limited rollout and specific reload behavior. The suggested acceptance and durability tests are engineering guidance for other schedulers.",
+      "reviewed": "2026-12-29",
+      "updated": "2026-12-29"
+    },
     {
       "title": "Migrate saved routes when an agent’s model ID changes",
       "intro": "Qwen Code’s December 27 nightly adds in-place model ID edits with reference migration. Model IDs can appear in new-session defaults, subagent defaults, auxiliary models, and fallback lists. An edit that updates the catalog alone can leave those readers pointing at a retired model or silently falling back to a different one.",
