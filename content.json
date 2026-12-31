@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-30T08:04:27+08:00",
+  "lastUpdated": "2026-12-31T08:02:54+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -9521,6 +9521,165 @@
         ],
         "verify": "Load-test more clients than backend slots. Disconnect a client mid-transaction and interrupt a commit response. Check limits, cleanup and uncertain outcomes."
       }
+    },
+    "online-schema-migration": {
+      "intro": "Expand the schema, keep both representations consistent, backfill in batches, validate, and switch readers before removing the old representation.",
+      "sections": [
+        {
+          "title": "Scope",
+          "body": "Add a required normalized field to a large PostgreSQL table while old and new application versions coexist. Define the transformation and how every writer maintains it. Establish a rollback window before removing old columns."
+        },
+        {
+          "title": "Expand and backfill",
+          "body": "Add a nullable column with a short lock timeout. Deploy a compatible write path or database trigger that fills the new column on every relevant write. Backfill small primary-key ranges in transactions, deriving values from the current row. Save progress with each batch and throttle on replication lag and database load."
+        },
+        {
+          "title": "Validate and cut over",
+          "body": "Scan for missing or inconsistent values and repair them. Add a NOT VALID check constraint where supported, then validate it. Once validation succeeds and all writers maintain the field, switch readers using a feature flag. Enforce the final constraint with a bounded lock wait. Remove old fields only after old binaries and rollback needs are gone."
+        },
+        {
+          "title": "Recovery",
+          "body": "Persist migration state and batch checkpoints. A retried batch must be idempotent. Recheck rows modified during backfill and use conditional updates or row locks so stale values cannot overwrite newer writes. Pause on lock contention or lag. If the new read path fails, switch back while the old representation remains valid."
+        }
+      ],
+      "board": [
+        {
+          "title": "Expand and populate",
+          "steps": [
+            {
+              "name": "Migration controller",
+              "detail": "Records the migration and requests the additive schema change.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "PostgreSQL",
+              "detail": "Adds the nullable column with a bounded lock wait.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "Application writers",
+              "detail": "Maintain both representations for new writes.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "Backfill worker",
+              "detail": "Updates a small range and saves its checkpoint.",
+              "stackIds": [
+                "db",
+                "state"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Validate and switch",
+          "steps": [
+            {
+              "name": "Validator",
+              "detail": "Checks for missing and inconsistent values.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "Migration controller",
+              "detail": "Records successful validation and enables the read flag.",
+              "stackIds": [
+                "state"
+              ]
+            },
+            {
+              "name": "Application readers",
+              "detail": "Read the new field after the flag switches.",
+              "stackIds": [
+                "db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Resume a paused migration",
+          "steps": [
+            {
+              "name": "Controller",
+              "detail": "Reads the last committed checkpoint.",
+              "stackIds": [
+                "state"
+              ]
+            },
+            {
+              "name": "Backfill worker",
+              "detail": "Retries the next idempotent range.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "Controller",
+              "detail": "Pauses again if load or lock waits exceed limits.",
+              "stackIds": [
+                "state"
+              ]
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "db",
+          "name": "PostgreSQL",
+          "role": "Live table and transactional backfill.",
+          "reason": "Transactional updates and constraint validation help keep the data consistent during migration.",
+          "tradeoff": "DDL can require strong locks. Set lock timeouts and monitor replication lag.",
+          "highlight": true
+        },
+        {
+          "id": "state",
+          "name": "Migration state table",
+          "role": "Durable progress and phase tracking.",
+          "reason": "Commit batch progress with the batch when both reside in the same database.",
+          "tradeoff": "Serialize ownership of each range and keep transactions short.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Add and populate a required field while the service remains online.",
+        "constraints": "Old and new versions coexist. Bound lock waits and database load. Preserve rollback until the old representation is retired.",
+        "outOfScope": "Changing the business meaning of existing data.",
+        "entities": "Migration ID, phase, range checkpoint, transformation version and validation result.",
+        "interfaces": [
+          {
+            "call": "StartMigration(plan)",
+            "purpose": "Validate the plan and record its initial state."
+          },
+          {
+            "call": "PauseMigration(id)",
+            "purpose": "Stop scheduling new batches."
+          },
+          {
+            "call": "GetMigration(id)",
+            "purpose": "Report progress and validation failures."
+          }
+        ],
+        "baseline": "Expand the schema, maintain both representations, backfill bounded ranges, validate, then switch readers and eventually contract the schema.",
+        "deepDives": [
+          {
+            "question": "How do concurrent writes stay correct?",
+            "response": "Install the compatible write path before backfill. Compute from the current row in a transaction and avoid overwriting newer values. Validate the invariant after the scan."
+          },
+          {
+            "question": "How do you recover a failed batch?",
+            "response": "Commit changes and checkpoint together. Retry idempotently after reading durable progress. Pause on high replication lag or lock contention."
+          }
+        ],
+        "verify": "Run concurrent updates during backfill, kill a worker after commit, and verify the new field matches the transformation for every row before cutover."
+      }
     }
   },
   "systems": [
@@ -10379,53 +10538,109 @@
         "Explain overload and backend failure.",
         "Verify connection limits and session isolation."
       ]
+    },
+    {
+      "id": "online-schema-migration",
+      "title": "Design an online database schema migration service",
+      "topic": "Expand, backfill, and safely switch database schemas",
+      "tag": "Advanced",
+      "scenario": "An application needs to add a required field to a large live table. Old and new application versions run together during deployment. Design a migration workflow that can pause and recover.",
+      "guide": [
+        "Define compatibility during rollout.",
+        "Trace the backfill and validation.",
+        "Handle worker failure and concurrent writes.",
+        "Explain the final cutover and rollback boundary."
+      ]
     }
   ],
   "trend": {
-    "title": "Bound agent reconnect replay and provide a snapshot fallback",
-    "intro": "The December 29 Hermes canary describes paging reconnect replay and falling back to a reload for large windows. A reconnecting client needs a way to recover state when its event backlog is too large.",
+    "title": "Test agent compaction failure as an explicit outcome",
+    "intro": "The December 30 Hermes canary lists follow-up work on typed compaction configuration, turn-state latches and failed compression outcomes. A runtime should expose whether a context reduction actually succeeded before the next model call.",
     "points": [
       {
-        "title": "Budget replay by bytes",
-        "text": "Track a cursor per session and request a bounded replay window. Hermes documents a 256 KiB threshold in its supported replay path. Choose a budget based on your own client memory and latency limits."
+        "title": "Record the outcome",
+        "text": "Track the requested compaction, the input boundary and whether a replacement context was committed. Keep the prior usable context if summarization fails."
       },
       {
-        "title": "Recover from a snapshot",
-        "text": "When the server signals that replay is insufficient, fetch a current snapshot with a cursor and resume from that point. Preserve outstanding user requests. Handle events arriving during the snapshot handoff by sequence."
+        "title": "Check the next turn",
+        "text": "After a successful compaction, verify the next prompt retains recent user instructions and required tool results. After failure, retry within a budget or surface the failure before exceeding the context limit."
       },
       {
-        "title": "Test the handoff",
-        "text": "Disconnect during a long response, exceed the replay budget, and reconnect with a pending approval. Verify the client restores the current state without duplicate output. Test the case where a stream cannot be reconstructed from a snapshot."
+        "title": "Exercise failure and restart",
+        "text": "Inject a summarizer timeout and restart between producing and committing a summary. Check that only committed summaries become active and that counters and pending requests recover consistently. These are suggested tests for your runtime."
       }
     ],
-    "sourceTitle": "Hermes Agent · December 29 canary",
-    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261229T064713Z-v1.1.2",
-    "readingTitle": "Hermes · Gateway replay documentation",
-    "readingUrl": "https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/developer-guide/programmatic-integration.md",
-    "readingSummary": "Documents replay budgets, snapshot recovery and preservation of open requests.",
+    "sourceTitle": "Hermes Agent · December 30 canary",
+    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261230T064714Z-v1.1.2",
+    "readingTitle": "Hermes · Compaction follow-ups",
+    "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/1d67f8bb",
+    "readingSummary": "The canary lists typed configuration, turn-state latches and failed compression outcome changes.",
     "sources": [
       {
-        "title": "Hermes December 29 canary",
-        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261229T064713Z-v1.1.2",
-        "note": "Describes paging and bounded reconnect replay in a canary build."
+        "title": "Hermes December 30 canary",
+        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261230T064714Z-v1.1.2",
+        "note": "Lists phase 2 compaction follow-ups in a canary release."
       },
       {
-        "title": "Hermes gateway integration guide",
-        "url": "https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/developer-guide/programmatic-integration.md",
-        "note": "Specifies replay budgets and cases that still require replay."
+        "title": "Compaction follow-up commit",
+        "url": "https://github.com/NousResearch/hermes-agent/commit/1d67f8bb",
+        "note": "Implementation reference for the listed changes."
       },
       {
-        "title": "PostgreSQL logical decoding",
-        "url": "https://www.postgresql.org/docs/15/logicaldecoding-explanation.html",
-        "note": "Documents possible repeated changes after a crash, relevant to durable cursor recovery."
+        "title": "PostgreSQL transaction documentation",
+        "url": "https://www.postgresql.org/docs/current/tutorial-transactions.html",
+        "note": "Describes atomic transaction boundaries for durable state."
       }
     ],
-    "reviewSummary": "Reviewed the December 29 Hermes canary and its gateway integration guide, alongside PostgreSQL logical decoding recovery guarantees. The canary adds a concrete bounded replay and snapshot fallback pattern. Its documented exceptions require replay for some in-progress output. Validate behavior on the deployed version.",
-    "reviewed": "2026-12-30",
-    "updated": "2026-12-30"
+    "reviewSummary": "Reviewed the December 30 Hermes canary and its compaction change alongside PostgreSQL transaction guidance. The canary adds an explicit failed-compression outcome to consider in runtime tests. The release notes provide implementation evidence for Hermes, with broader recovery tests suggested here.",
+    "reviewed": "2026-12-31",
+    "updated": "2026-12-31"
   },
-  "featuredSystemId": "database-connection-pooler",
+  "featuredSystemId": "online-schema-migration",
   "trendHistory": [
+    {
+      "title": "Bound agent reconnect replay and provide a snapshot fallback",
+      "intro": "The December 29 Hermes canary describes paging reconnect replay and falling back to a reload for large windows. A reconnecting client needs a way to recover state when its event backlog is too large.",
+      "points": [
+        {
+          "title": "Budget replay by bytes",
+          "text": "Track a cursor per session and request a bounded replay window. Hermes documents a 256 KiB threshold in its supported replay path. Choose a budget based on your own client memory and latency limits."
+        },
+        {
+          "title": "Recover from a snapshot",
+          "text": "When the server signals that replay is insufficient, fetch a current snapshot with a cursor and resume from that point. Preserve outstanding user requests. Handle events arriving during the snapshot handoff by sequence."
+        },
+        {
+          "title": "Test the handoff",
+          "text": "Disconnect during a long response, exceed the replay budget, and reconnect with a pending approval. Verify the client restores the current state without duplicate output. Test the case where a stream cannot be reconstructed from a snapshot."
+        }
+      ],
+      "sourceTitle": "Hermes Agent · December 29 canary",
+      "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261229T064713Z-v1.1.2",
+      "readingTitle": "Hermes · Gateway replay documentation",
+      "readingUrl": "https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/developer-guide/programmatic-integration.md",
+      "readingSummary": "Documents replay budgets, snapshot recovery and preservation of open requests.",
+      "sources": [
+        {
+          "title": "Hermes December 29 canary",
+          "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261229T064713Z-v1.1.2",
+          "note": "Describes paging and bounded reconnect replay in a canary build."
+        },
+        {
+          "title": "Hermes gateway integration guide",
+          "url": "https://github.com/NousResearch/hermes-agent/blob/main/apps/docs/content/en/developer-guide/programmatic-integration.md",
+          "note": "Specifies replay budgets and cases that still require replay."
+        },
+        {
+          "title": "PostgreSQL logical decoding",
+          "url": "https://www.postgresql.org/docs/15/logicaldecoding-explanation.html",
+          "note": "Documents possible repeated changes after a crash, relevant to durable cursor recovery."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 29 Hermes canary and its gateway integration guide, alongside PostgreSQL logical decoding recovery guarantees. The canary adds a concrete bounded replay and snapshot fallback pattern. Its documented exceptions require replay for some in-progress output. Validate behavior on the deployed version.",
+      "reviewed": "2026-12-30",
+      "updated": "2026-12-30"
+    },
     {
       "title": "Ask before turning an agent task into a schedule",
       "intro": "Hermes Agent v1.1.2, published December 28, describes a trial that offers to repeat an eligible finished task. The offer is optional and a new chat message dismisses it. Treat deciding that a task could repeat and authorizing a recurring job as two distinct events.",
