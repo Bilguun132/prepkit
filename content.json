@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-12-31T08:02:54+08:00",
+  "lastUpdated": "2027-01-01T08:00:03+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -9680,6 +9680,123 @@
         ],
         "verify": "Run concurrent updates during backfill, kill a worker after commit, and verify the new field matches the transformation for every row before cutover."
       }
+    },
+    "idempotency-key-service": {
+      "intro": "Bind a key to a request fingerprint and a durable outcome. Commit the business mutation and receipt together when they share a database.",
+      "sections": [
+        {
+          "title": "Scope",
+          "body": "Support authenticated clients submitting a purchase and checking its outcome. Scope keys to tenant and operation. Retain receipts for 24 hours and document the retry window."
+        },
+        {
+          "title": "Claim and execute",
+          "body": "Compute a canonical request fingerprint. Insert a receipt under a unique tenant, operation and key constraint in the same transaction as the purchase. Concurrent inserts wait or conflict. On conflict read the committed receipt in a fresh statement, compare fingerprints and return the stored result. Bound waits and return a retryable in-progress response when needed."
+        },
+        {
+          "title": "Recover",
+          "body": "A rollback removes both the purchase and receipt. If the commit response is lost, retry with the same key against the primary. For external payment providers, persist an outbox and use provider idempotency keys where supported. Reconcile uncertain outcomes before retrying external effects."
+        },
+        {
+          "title": "Expire and verify",
+          "body": "Expire completed receipts after the documented window. A reused expired key may create a new operation. Test simultaneous requests, changed payloads, crashes before and after commit, and retries after expiry."
+        }
+      ],
+      "board": [
+        {
+          "title": "Submit a purchase",
+          "steps": [
+            {
+              "name": "Client",
+              "detail": "Sends a request with an idempotency key.",
+              "stackIds": []
+            },
+            {
+              "name": "API",
+              "detail": "Authenticates and fingerprints the request.",
+              "stackIds": []
+            },
+            {
+              "name": "Receipt store",
+              "detail": "Claims the unique key in a transaction.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "Purchase service",
+              "detail": "Writes the purchase and result in the same transaction.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "API",
+              "detail": "Returns the committed result.",
+              "stackIds": []
+            }
+          ]
+        },
+        {
+          "title": "Retry after timeout",
+          "steps": [
+            {
+              "name": "Client",
+              "detail": "Retries with the same key.",
+              "stackIds": []
+            },
+            {
+              "name": "Receipt store",
+              "detail": "Reads the committed receipt and compares the fingerprint.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "API",
+              "detail": "Returns the saved result or rejects a changed request.",
+              "stackIds": []
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "db",
+          "name": "PostgreSQL",
+          "role": "Authoritative purchase and receipt store.",
+          "reason": "A unique constraint arbitrates competing claims. A transaction commits the mutation and receipt together.",
+          "tradeoff": "Hot keys can block concurrent requests. Bound lock waits and keep transactions short.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Submit a purchase, retry it and inspect its outcome.",
+        "constraints": "One committed purchase per scoped key during retention. Concurrent requests may arrive at any time.",
+        "outOfScope": "Exactly-once external effects without provider support.",
+        "entities": "Tenant, operation, key, fingerprint, purchase and stored response.",
+        "interfaces": [
+          {
+            "call": "POST /purchases",
+            "purpose": "Submit with an idempotency key."
+          },
+          {
+            "call": "GET /requests/{key}",
+            "purpose": "Read the authorized caller’s saved outcome."
+          }
+        ],
+        "baseline": "Claim the key and commit the purchase and receipt in one transaction. On retry compare the fingerprint and return the stored response.",
+        "deepDives": [
+          {
+            "question": "What if the commit response is lost?",
+            "response": "Read the receipt from the primary with the same scoped key. If the transaction rolled back, a retry can claim the key. If it committed, return the saved result."
+          },
+          {
+            "question": "What about external payments?",
+            "response": "Use a durable outbox and provider idempotency where available. Reconcile unknown outcomes. A database transaction cannot atomically commit an external payment."
+          }
+        ],
+        "verify": "Race identical and mismatched requests, kill the API before and after commit, and check that retries return one purchase within the retention window."
+      }
     }
   },
   "systems": [
@@ -10551,53 +10668,104 @@
         "Handle worker failure and concurrent writes.",
         "Explain the final cutover and rollback boundary."
       ]
+    },
+    {
+      "id": "idempotency-key-service",
+      "title": "Design an idempotency key service",
+      "topic": "Retry-safe API operations and uncertain outcomes",
+      "tag": "Advanced",
+      "scenario": "Clients retry a purchase request after a timeout. Design a service that returns the original outcome and prevents duplicate application of the same operation within a defined retention window.",
+      "guide": [
+        "Define key scope and expiry.",
+        "Trace concurrent requests with the same key.",
+        "Handle a crash after the business operation commits.",
+        "Explain what happens when a key expires."
+      ]
     }
   ],
   "trend": {
-    "title": "Test agent compaction failure as an explicit outcome",
-    "intro": "The December 30 Hermes canary lists follow-up work on typed compaction configuration, turn-state latches and failed compression outcomes. A runtime should expose whether a context reduction actually succeeded before the next model call.",
+    "title": "Review memory writes from short agent conversations",
+    "intro": "The December 31 Hermes canary adds the ability to save a plain fact to memory from a short chat. Even a brief interaction can create durable state that influences later turns.",
     "points": [
       {
-        "title": "Record the outcome",
-        "text": "Track the requested compaction, the input boundary and whether a replacement context was committed. Keep the prior usable context if summarization fails."
+        "title": "Define what can be saved",
+        "text": "Give memory entries an owner, source and scope. Make the save action visible and allow users to inspect or remove stored facts."
       },
       {
-        "title": "Check the next turn",
-        "text": "After a successful compaction, verify the next prompt retains recent user instructions and required tool results. After failure, retry within a budget or surface the failure before exceeding the context limit."
+        "title": "Keep writes attributable",
+        "text": "Record the originating conversation and the exact fact. Apply the same consent and access rules to short sessions as to longer ones."
       },
       {
-        "title": "Exercise failure and restart",
-        "text": "Inject a summarizer timeout and restart between producing and committing a summary. Check that only committed summaries become active and that counters and pending requests recover consistently. These are suggested tests for your runtime."
+        "title": "Test the next session",
+        "text": "Save a fact in a short chat, start a new session and verify the intended scope. Test deletion and conflicting facts. The canary notes describe the feature without reporting long-term quality measurements."
       }
     ],
-    "sourceTitle": "Hermes Agent · December 30 canary",
-    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261230T064714Z-v1.1.2",
-    "readingTitle": "Hermes · Compaction follow-ups",
-    "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/1d67f8bb",
-    "readingSummary": "The canary lists typed configuration, turn-state latches and failed compression outcome changes.",
+    "sourceTitle": "Hermes Agent · December 31 canary",
+    "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261231T064742Z-v1.1.2",
+    "readingTitle": "Hermes Agent · Memory from short chats",
+    "readingUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261231T064742Z-v1.1.2",
+    "readingSummary": "The canary lists a new memory save path for short conversations.",
     "sources": [
       {
-        "title": "Hermes December 30 canary",
-        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261230T064714Z-v1.1.2",
-        "note": "Lists phase 2 compaction follow-ups in a canary release."
+        "title": "Hermes December 31 canary",
+        "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261231T064742Z-v1.1.2",
+        "note": "Lists saving a plain fact from a short chat."
       },
       {
-        "title": "Compaction follow-up commit",
-        "url": "https://github.com/NousResearch/hermes-agent/commit/1d67f8bb",
-        "note": "Implementation reference for the listed changes."
-      },
-      {
-        "title": "PostgreSQL transaction documentation",
-        "url": "https://www.postgresql.org/docs/current/tutorial-transactions.html",
-        "note": "Describes atomic transaction boundaries for durable state."
+        "title": "PostgreSQL transaction isolation",
+        "url": "https://www.postgresql.org/docs/current/transaction-iso.html",
+        "note": "Documents concurrent transaction behavior for durable writes."
       }
     ],
-    "reviewSummary": "Reviewed the December 30 Hermes canary and its compaction change alongside PostgreSQL transaction guidance. The canary adds an explicit failed-compression outcome to consider in runtime tests. The release notes provide implementation evidence for Hermes, with broader recovery tests suggested here.",
-    "reviewed": "2026-12-31",
-    "updated": "2026-12-31"
+    "reviewSummary": "Reviewed the December 31 Hermes canary and compared its memory write feature with the previous compaction briefing. Short-chat memory writes introduce a distinct persistence and consent test. The canary provides limited feature evidence.",
+    "reviewed": "2027-01-01",
+    "updated": "2027-01-01"
   },
-  "featuredSystemId": "online-schema-migration",
+  "featuredSystemId": "idempotency-key-service",
   "trendHistory": [
+    {
+      "title": "Test agent compaction failure as an explicit outcome",
+      "intro": "The December 30 Hermes canary lists follow-up work on typed compaction configuration, turn-state latches and failed compression outcomes. A runtime should expose whether a context reduction actually succeeded before the next model call.",
+      "points": [
+        {
+          "title": "Record the outcome",
+          "text": "Track the requested compaction, the input boundary and whether a replacement context was committed. Keep the prior usable context if summarization fails."
+        },
+        {
+          "title": "Check the next turn",
+          "text": "After a successful compaction, verify the next prompt retains recent user instructions and required tool results. After failure, retry within a budget or surface the failure before exceeding the context limit."
+        },
+        {
+          "title": "Exercise failure and restart",
+          "text": "Inject a summarizer timeout and restart between producing and committing a summary. Check that only committed summaries become active and that counters and pending requests recover consistently. These are suggested tests for your runtime."
+        }
+      ],
+      "sourceTitle": "Hermes Agent · December 30 canary",
+      "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261230T064714Z-v1.1.2",
+      "readingTitle": "Hermes · Compaction follow-ups",
+      "readingUrl": "https://github.com/NousResearch/hermes-agent/commit/1d67f8bb",
+      "readingSummary": "The canary lists typed configuration, turn-state latches and failed compression outcome changes.",
+      "sources": [
+        {
+          "title": "Hermes December 30 canary",
+          "url": "https://github.com/NousResearch/hermes-agent/releases/tag/canary.20261230T064714Z-v1.1.2",
+          "note": "Lists phase 2 compaction follow-ups in a canary release."
+        },
+        {
+          "title": "Compaction follow-up commit",
+          "url": "https://github.com/NousResearch/hermes-agent/commit/1d67f8bb",
+          "note": "Implementation reference for the listed changes."
+        },
+        {
+          "title": "PostgreSQL transaction documentation",
+          "url": "https://www.postgresql.org/docs/current/tutorial-transactions.html",
+          "note": "Describes atomic transaction boundaries for durable state."
+        }
+      ],
+      "reviewSummary": "Reviewed the December 30 Hermes canary and its compaction change alongside PostgreSQL transaction guidance. The canary adds an explicit failed-compression outcome to consider in runtime tests. The release notes provide implementation evidence for Hermes, with broader recovery tests suggested here.",
+      "reviewed": "2026-12-31",
+      "updated": "2026-12-31"
+    },
     {
       "title": "Bound agent reconnect replay and provide a snapshot fallback",
       "intro": "The December 29 Hermes canary describes paging reconnect replay and falling back to a reload for large windows. A reconnecting client needs a way to recover state when its event backlog is too large.",

@@ -7453,37 +7453,105 @@
             "cost": "For n flowers and R candidate days, scan once for the bounds and once per midpoint. Time is O(n(1 + log R)) and extra space is O(1).",
             "pitfall": "A total of m × k bloomed flowers can be insufficient if they are separated by gaps. Reset the run at a gap and after forming each bouquet. Check m > n // k up front to detect impossible instances."
           }
+        },
+        {
+          "title": "Split Array Largest Sum",
+          "number": 410,
+          "difficulty": "Hard",
+          "url": "https://leetcode.com/problems/split-array-largest-sum/",
+          "prompt": "Split a nonnegative array into k nonempty consecutive groups. Minimize the largest group sum.",
+          "why": "For a proposed maximum sum, greedily fill each group until the next value would exceed the limit. If at most k groups suffice, the limit is feasible.",
+          "visual": {
+            "items": [
+              3,
+              2,
+              4
+            ],
+            "frames": [
+              {
+                "active": [
+                  0,
+                  1,
+                  2
+                ],
+                "state": "Bounds [4,9] · k = 2",
+                "caption": "The largest value is 4 and the total is 9."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2
+                ],
+                "state": "Try 6 · [3,2] [4] · 2 groups",
+                "caption": "Adding 4 to the first group would exceed 6. Keep [4,6]."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2
+                ],
+                "state": "Try 5 · [3,2] [4] · 2 groups",
+                "caption": "The first group sums to 5. Keep [4,5]."
+              },
+              {
+                "active": [
+                  0,
+                  1,
+                  2
+                ],
+                "state": "Try 4 · [3] [2] [4] · 3 groups",
+                "caption": "Three groups exceed k. Keep [5,5] and return 5."
+              }
+            ]
+          },
+          "walkthrough": {
+            "input": "nums = [3,2,4], k = 2",
+            "output": "5",
+            "steps": [
+              "The largest item is 4 and the sum is 9. Search between them.",
+              "At limit 6, fill [3,2], then start [4]. Two groups fit.",
+              "At limit 5, [3,2] and [4] still fit.",
+              "At limit 4, each value needs its own group. Three groups fail, so 5 is the minimum.",
+              "Quick check. Could a limit of 3 work? No. The value 4 cannot fit."
+            ],
+            "whyItWorks": "For nonnegative values, filling a group as far as possible minimizes the number of groups. If fewer than k groups suffice, split groups until there are exactly k, since k is at most n.",
+            "cost": "Each check scans n values. Binary search takes O(log R) checks for an integer range R, using O(1) extra space.",
+            "pitfall": "Count the first group and start a new one only when adding the next value exceeds the limit. Negative values would invalidate this greedy check."
+          }
         }
       ],
       "lesson": {
-        "intuition": "You need to carry 17 boxes in at most four trips. The boxes are interchangeable. Can a cart carry only four boxes per trip? Four trips can move at most 16, so that capacity fails. Every smaller cart fails too. A cart that holds six boxes works, and any larger cart also works. You can search the capacity where the answer changes from no to yes.",
+        "intuition": "Imagine shipping boxes in at most two trips. Guess a capacity and count how many trips you need. If a capacity works, every larger capacity works too. This lets you discard half the guesses at a time.",
         "terms": [
           {
-            "term": "Candidate answer",
-            "definition": "One possible value, such as a cart capacity of five or a deadline of seven days."
+            "term": "Candidate",
+            "definition": "A possible answer, such as a ship capacity of 8."
           },
           {
-            "term": "Feasibility check",
-            "definition": "A yes-or-no test for one candidate. For the cart, check whether four times the capacity is at least 17."
+            "term": "Feasible",
+            "definition": "A candidate that satisfies the rules."
           },
           {
             "term": "Monotone check",
-            "definition": "Here, once a candidate passes, every larger candidate passes. The answers can have at most one change from false to true."
+            "definition": "Once a candidate passes, every larger candidate also passes."
           },
           {
             "term": "Inclusive bounds",
-            "definition": "A lower and upper endpoint, both still in the candidate range. The first feasible value lies at or between them."
+            "definition": "Both ends of the remaining range can still be the answer."
           }
         ],
         "steps": [
-          "Choose bounds lo and hi that contain the first feasible candidate. Pick an upper bound you can prove works.",
-          "While lo is smaller than hi, test mid = lo + (hi − lo) // 2. The // operation rounds the quotient down.",
-          "If mid works, set hi to mid. A smaller answer may still work, and mid itself is possible. If mid fails, set lo to mid + 1 because mid and all smaller candidates fail.",
-          "Return the shared value when the bounds meet. A range of R candidates takes O(log R) checks. If each check reads n items, include that scan in the runtime."
+          "For [3, 2, 4] in at most two contiguous groups, a limit of 4 needs three groups, so it fails.",
+          "Start with bounds [4,9]. No limit below 4 can hold the largest item. A limit of 9 holds everything.",
+          "Try 6. Group [3,2] and [4] works, so keep [4,6]. Try 5. The same groups work, so keep [4,5].",
+          "Try 4. It needs three groups, so keep [5,5]. Return 5. Greedy grouping takes as many consecutive values as fit, which leaves the smallest remaining suffix.",
+          "For n values and answer range R, each check scans n values and the search uses O(log R) checks. Extra space is O(1) for a count-only check. This grouping rule relies on nonnegative values."
         ],
         "check": {
-          "question": "Your bounds are [5,8] and testing 6 succeeds. What are the new bounds, and why does 6 stay?",
-          "answer": "Use [5,6]. The first feasible value might be 6, so discard only the candidates above it."
+          "question": "If limit 5 works, can limit 6 fail for nonnegative values?",
+          "answer": "No. The same groups still fit. A passing limit is an upper bound on the minimum answer."
         }
       }
     },
@@ -9634,5 +9702,5 @@
       }
     }
   ],
-  "featuredTopicId": "sliding-window"
+  "featuredTopicId": "binary-search-on-answer"
 }
