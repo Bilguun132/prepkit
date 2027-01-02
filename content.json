@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2027-01-01T08:00:03+08:00",
+  "lastUpdated": "2027-01-02T08:04:04+08:00",
   "systemSolutions": {
     "rate-limiter": {
       "intro": "A strong design makes the policy explicit, enforces it near the request path, and chooses a clear consistency tradeoff.",
@@ -9797,6 +9797,190 @@
         ],
         "verify": "Race identical and mismatched requests, kill the API before and after commit, and check that retries return one purchase within the retention window."
       }
+    },
+    "certificate-renewal-service": {
+      "intro": "Schedule renewal ahead of expiry, issue through ACME and deploy a versioned certificate. Track issuance and rollout separately so a successful order cannot hide an old certificate still being served.",
+      "sections": [
+        {
+          "title": "Scope",
+          "body": "Enroll an owned domain, renew its certificate and inspect deployment status. Assume the platform controls validation and the TLS edges. Keep revocation and customer-managed keys outside the baseline."
+        },
+        {
+          "title": "Issue",
+          "body": "Persist a renewal attempt and its ACME order URL. Prove domain control with the selected challenge, poll the order, finalize with a certificate signing request and download the issued chain. Protect keys and restrict access."
+        },
+        {
+          "title": "Deploy",
+          "body": "Store an immutable encrypted certificate bundle and deploy its version to edges. Record acknowledgements and probe the certificate served for the hostname. Keep the previous valid version available for rollback."
+        },
+        {
+          "title": "Recover",
+          "body": "Retry transient failures with backoff and jitter. Respect CA rate limits and renewal guidance. Alert on shrinking time to expiry and reconcile uncertain orders or deployments before creating replacements."
+        }
+      ],
+      "board": [
+        {
+          "title": "Renew and issue",
+          "steps": [
+            {
+              "name": "Renewal scheduler",
+              "detail": "Finds domains due for renewal.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "Attempt store",
+              "detail": "Claims a due attempt with a lease.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "ACME worker",
+              "detail": "Creates or resumes an order and completes domain validation.",
+              "stackIds": [
+                "acme"
+              ]
+            },
+            {
+              "name": "Certificate authority",
+              "detail": "Validates control and issues the certificate after finalization.",
+              "stackIds": [
+                "acme"
+              ]
+            },
+            {
+              "name": "Bundle store",
+              "detail": "Stores the encrypted version and records its reference.",
+              "stackIds": [
+                "bundles",
+                "db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Roll out and verify",
+          "steps": [
+            {
+              "name": "Deployment controller",
+              "detail": "Reads the desired bundle version.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "TLS edge",
+              "detail": "Loads the new version and acknowledges it.",
+              "stackIds": [
+                "bundles"
+              ]
+            },
+            {
+              "name": "Probe",
+              "detail": "Connects with the domain name and checks the served certificate.",
+              "stackIds": []
+            },
+            {
+              "name": "Status store",
+              "detail": "Records observed version and failures.",
+              "stackIds": [
+                "db"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Recover a failed attempt",
+          "steps": [
+            {
+              "name": "Reconciler",
+              "detail": "Finds expired leases and overdue attempts.",
+              "stackIds": [
+                "db"
+              ]
+            },
+            {
+              "name": "ACME worker",
+              "detail": "Checks the saved order before retrying.",
+              "stackIds": [
+                "acme"
+              ]
+            },
+            {
+              "name": "Deployment controller",
+              "detail": "Retries failed edges or restores the previous valid version.",
+              "stackIds": [
+                "bundles"
+              ]
+            },
+            {
+              "name": "Alerting",
+              "detail": "Escalates if expiry is approaching or probes still fail.",
+              "stackIds": []
+            }
+          ]
+        }
+      ],
+      "stack": [
+        {
+          "id": "db",
+          "name": "PostgreSQL",
+          "role": "Authoritative inventory, attempts and rollout status.",
+          "reason": "Transactions and row locks coordinate claims and persist order references.",
+          "tradeoff": "Keep claims short and use leases with fencing tokens so stale workers cannot overwrite newer attempts.",
+          "highlight": true
+        },
+        {
+          "id": "acme",
+          "name": "ACME",
+          "role": "Certificate authority protocol.",
+          "reason": "Orders and challenges give a standard way to prove domain control and obtain a certificate.",
+          "tradeoff": "The CA can reject or rate-limit requests. Persist order URLs and follow retry guidance.",
+          "highlight": true
+        },
+        {
+          "id": "bundles",
+          "name": "Encrypted object storage",
+          "role": "Immutable certificate bundle versions.",
+          "reason": "Versioned references let edges fetch a specific bundle and roll back to a previous valid one.",
+          "tradeoff": "Restrict access to private keys, encrypt with managed keys and audit reads. Object storage alone does not coordinate rollout.",
+          "highlight": true
+        }
+      ],
+      "interviewAnswer": {
+        "scope": "Enroll a controlled domain, renew its TLS certificate and inspect rollout status.",
+        "constraints": "Renew before expiry despite transient CA or edge failures. Only authorized workers and edges may access private keys.",
+        "outOfScope": "Operating a public CA, customer-held keys and revocation workflows.",
+        "entities": "Domain, validation method, renewal attempt, ACME order URL, bundle version, desired version and observed edge version.",
+        "interfaces": [
+          {
+            "call": "POST /domains",
+            "purpose": "Enroll an authorized domain and validation method."
+          },
+          {
+            "call": "GET /domains/{id}/certificate-status",
+            "purpose": "Read expiry, attempt and rollout status."
+          },
+          {
+            "call": "POST /domains/{id}/renew",
+            "purpose": "Request an authorized renewal attempt."
+          }
+        ],
+        "baseline": "Schedule a due attempt, complete ACME validation and finalization, store the issued bundle, then roll it out and probe the served certificate.",
+        "deepDives": [
+          {
+            "question": "How do workers avoid duplicate renewal?",
+            "response": "Claim a due attempt in a short transaction with a lease and fencing token. Persist the order URL. After a crash, a new worker resumes the known order and checks its state. A crash before saving the URL can leave an orphan order, so bound retries and respect CA limits."
+          },
+          {
+            "question": "What if only some edges deploy?",
+            "response": "Track desired and observed versions separately. Retry failed edges and probe with the hostname as SNI. Keep the previous valid bundle during rollout. Roll back a bad version and alert before the old certificate expires."
+          }
+        ],
+        "verify": "Inject CA timeouts and a failed edge rollout. Confirm retries do not overwrite newer attempts, probes detect stale certificates and alerts fire before expiry."
+      }
     }
   },
   "systems": [
@@ -10681,6 +10865,19 @@
         "Handle a crash after the business operation commits.",
         "Explain what happens when a key expires."
       ]
+    },
+    {
+      "id": "certificate-renewal-service",
+      "title": "Design a certificate renewal service",
+      "topic": "Reliable TLS certificate issuance and rollout",
+      "tag": "Advanced",
+      "scenario": "A hosting platform manages HTTPS certificates for customer domains. Design renewal, deployment and recovery before certificates expire.",
+      "guide": [
+        "Define domain ownership and renewal deadlines.",
+        "Trace an ACME order and deploy a new certificate.",
+        "Handle a CA outage and a partial rollout.",
+        "Verify the certificate actually served by each edge."
+      ]
     }
   ],
   "trend": {
@@ -10717,11 +10914,11 @@
         "note": "Documents concurrent transaction behavior for durable writes."
       }
     ],
-    "reviewSummary": "Reviewed the December 31 Hermes canary and compared its memory write feature with the previous compaction briefing. Short-chat memory writes introduce a distinct persistence and consent test. The canary provides limited feature evidence.",
-    "reviewed": "2027-01-01",
+    "reviewSummary": "Reviewed the January 1 Hermes Agent stable release and canary against the existing memory-write guidance, and checked PostgreSQL transaction isolation. The stable release is a broad rollup and provides no new long-term memory quality evidence. Retain the existing recommendation to make writes attributable and reviewable. Revisit when measured outcomes or a materially different write path are documented. Sources: https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.3 and https://www.postgresql.org/docs/current/transaction-iso.html",
+    "reviewed": "2027-01-02",
     "updated": "2027-01-01"
   },
-  "featuredSystemId": "idempotency-key-service",
+  "featuredSystemId": "certificate-renewal-service",
   "trendHistory": [
     {
       "title": "Test agent compaction failure as an explicit outcome",

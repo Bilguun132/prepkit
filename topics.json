@@ -4796,14 +4796,15 @@
     },
     {
       "id": "greedy-intervals",
-      "title": "Intervals and greedy algorithms",
-      "subtitle": "Merge ranges, keep compatible bookings, and find the fewest points that cover a set of ranges.",
-      "summary": "Intervals are ranges with endpoints. In this room-booking example, sorting by finish time and choosing the earliest available finish maximizes the number of bookings.",
+      "title": "Interval algorithms and greedy choices",
+      "subtitle": "Choose a sorting rule for merging, scheduling, covering and removing ranges.",
+      "summary": "An interval has a start and an end. The goal determines which order to scan in and what to remember. Scheduling and balloon arrows use greedy choices; merging and removing covered intervals track the range already seen.",
       "principles": [
         "To merge ranges, sort by start and keep extending the right end of the current range until there is a gap.",
         "To keep as many non-overlapping bookings as possible on one resource, sort by finish time. Each accepted booking leaves the room available as early as possible.",
         "To find the fewest points that hit every closed range, sort by finish time and place a point at the end of the first range that still needs one.",
-        "Read the endpoint rules for each question. A room can be free at the exact moment a second booking begins. Two closed ranges meeting at one point can share an arrow."
+        "Read the endpoint rules for each question. A room can be free at the exact moment a second booking begins. Two closed ranges meeting at one point can share an arrow.",
+        "For removing covered intervals, sort by start ascending and break ties by end descending. A range ending at or before the farthest end seen is covered by an earlier range."
       ],
       "conceptFrames": {
         "items": [
@@ -5135,10 +5136,70 @@
             "cost": "O(n) time to scan at most n indices and O(1) extra space for the boundary.",
             "pitfall": "The number is a maximum. Always taking the full jump from index 0 would land at index 2 and get stuck. For [2,0,0,1], the boundary stays at 2 and the scan correctly fails at index 3."
           }
+        },
+        {
+          "title": "Remove Covered Intervals",
+          "difficulty": "Medium",
+          "number": 1288,
+          "url": "https://leetcode.com/problems/remove-covered-intervals/",
+          "prompt": "Count the intervals left after removing every interval contained in another.",
+          "why": "Sort starts ascending and equal starts by end descending. An earlier interval covers the current one when its end is at least as large.",
+          "visual": {
+            "items": [
+              "[1,5]",
+              "[2,4]",
+              "[3,7]",
+              "[5,6]"
+            ],
+            "frames": [
+              {
+                "active": [
+                  0
+                ],
+                "state": "Keep 1 · farthest end 5",
+                "caption": "First range [1,5] starts earliest. Keep it and remember end 5."
+              },
+              {
+                "active": [
+                  1
+                ],
+                "state": "Skip · farthest end 5",
+                "caption": "[2,4] starts after 1 and ends before 5. It is covered, so skip it."
+              },
+              {
+                "active": [
+                  2
+                ],
+                "state": "Keep 2 · farthest end 7",
+                "caption": "[3,7] ends after 5. Keep it and update the farthest end to 7."
+              },
+              {
+                "active": [
+                  3
+                ],
+                "state": "Skip · result 2",
+                "caption": "[5,6] is covered by [3,7]. Skip it. Two intervals remain."
+              }
+            ]
+          },
+          "walkthrough": {
+            "input": "Intervals [[1,5], [2,4], [3,7], [5,6]]. A range is covered when another starts no later and ends no earlier.",
+            "output": "2 intervals remain, [1,5] and [3,7].",
+            "steps": [
+              "Sort by start ascending. If starts tie, put the larger end first. This ensures the possible covering interval comes first.",
+              "Keep [1,5] and remember the farthest end, 5.",
+              "Skip [2,4]. Its end 4 is no greater than 5, and the earlier start means [1,5] covers it.",
+              "Keep [3,7] because 7 exceeds 5. Update the farthest end to 7. Skip [5,6] because 6 is at most 7.",
+              "Quick check. For [[1,3],[1,6]], how many remain? One. Sorting equal starts by decreasing end puts [1,6] first, so [1,3] is removed."
+            ],
+            "whyItWorks": "Every earlier interval starts no later than the current one. If the largest earlier end is at least the current end, that earlier interval covers it. Otherwise no earlier interval covers it, and the tie rule prevents a later interval with the same start from covering it.",
+            "cost": "Sorting takes O(n log n) time and the scan takes O(n). The scan needs only a farthest end and count, plus sorting workspace.",
+            "pitfall": "Sorting equal starts by increasing end can count a covered interval before its container. Use decreasing end for ties."
+          }
         }
       ],
       "lesson": {
-        "intuition": "Imagine you can accept meetings for just one room. You want to fit as many meetings as possible, and every meeting counts equally. First pick the meeting that gives the room back soonest. You can show this does as well as the first choice in any schedule with the maximum number of meetings. Merging intervals is a different goal. There you want to preserve every covered time, so you scan in start order.",
+        "intuition": "Imagine bookings for one room. Each booking has a start and finish. If every booking counts equally, you want to fit as many as possible. Choosing the earliest finish leaves the room free soonest. This is one use of greedy reasoning. Other interval problems ask a different question and may require a different sort order.",
         "terms": [
           {
             "term": "Interval",
@@ -5166,7 +5227,8 @@
           "Skip [0, 4) because the room is already booked when it starts. Keep [2, 5) because time 2 is free. Update the last finish to 5.",
           "Keep [5, 6) because it starts at 5. The final schedule has three bookings.",
           "To see why the first choice was safe, take any schedule with the most bookings. Its first meeting finishes at time 2 or later. Replace it with [0, 2). All the other meetings can keep their original times. Repeat this argument whenever the room becomes free.",
-          "Sorting n bookings takes O(n log n) time. The scan visits each booking once, taking O(n) time. To return only the count, track the most recent finish and one count beyond the work space of the sort."
+          "Sorting n bookings takes O(n log n) time. The scan visits each booking once, taking O(n) time. To return only the count, track the most recent finish and one count beyond the work space of the sort.",
+          "Check the goal before choosing a rule. For example, if [0, 4) pays 100 and [0, 2) and [2, 4) each pay 1, earliest finish earns 2 instead of 100. Maximizing total reward needs a different approach, such as dynamic programming."
         ],
         "check": {
           "question": "Why could taking the shortest meeting first fail on [0, 4), [3, 5), and [4, 8)? What should you take instead?",
@@ -9702,5 +9764,5 @@
       }
     }
   ],
-  "featuredTopicId": "binary-search-on-answer"
+  "featuredTopicId": "greedy-intervals"
 }
